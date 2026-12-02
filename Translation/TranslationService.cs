@@ -165,22 +165,38 @@ public sealed class TranslationService : IDisposable
 
     internal static bool IsWord(string text)
     {
-        text = text.Trim();
-        int limit = text.Any(c => c is >= '\u3040' and <= '\u30ff' or >= '\u4e00' and <= '\u9fff') ? 8 : 48;
-        return text.Length <= limit && System.Text.RegularExpressions.Regex.IsMatch(text, @"^[\p{L}\p{M}]+(?:[-'’][\p{L}\p{M}]+)*$");
+        var word = text.Trim().Trim('“', '”', '‘', '’', '"', '「', '」', '『', '』').Trim();
+        // A selection often includes one attached full stop or comma. Do not rewrite the source.
+        if (word.Length > 1 && word[^1] is '.' or ',' or '。' or '、' or '，') word = word[..^1];
+        int limit = word.Any(c => c is >= '\u3040' and <= '\u30ff' or >= '\u3400' and <= '\u9fff') ? 8 : 48;
+        return word.Length <= limit && System.Text.RegularExpressions.Regex.IsMatch(word, @"^\p{L}[\p{L}\p{M}]*(?:[-'’]\p{L}[\p{L}\p{M}]*)*\z");
     }
+
+    internal static bool UsesTranslationOnly(string model, string prompt) =>
+        IsHunyuanMT(model) || string.Equals(prompt.Trim(), ServiceSettings.TranslationOnlyPrompt, StringComparison.Ordinal);
 
     internal static string BuildPrompt(ServiceSettings settings, string text, string target, string source, bool hasContext = false)
     {
         string prompt = string.IsNullOrWhiteSpace(settings.Prompt) ? ServiceSettings.DefaultPrompt : settings.Prompt;
-        bool translationOnly = IsHunyuanMT(settings.Model);
-        if (translationOnly && prompt == ServiceSettings.DefaultPrompt) prompt = ServiceSettings.TranslationOnlyPrompt;
-        prompt = prompt.Replace("{target_language}", ApiSupport.LanguageName(target)).Replace("{source_language}", ApiSupport.LanguageName(source));
-        if (!translationOnly && settings.WordMeanings && IsWord(text) && !hasContext) prompt += "\n当前输入是孤立单词或短词。若有常见歧义，最多列出三个常见的目标语言释义，可简写词性。不要虚构上下文；语种或含义无法确定时简短说明。专有名词或代码应保留。";
-        return prompt;
+        if (IsHunyuanMT(settings.Model) && prompt == ServiceSettings.DefaultPrompt) prompt = ServiceSettings.TranslationOnlyPrompt;
+        bool allowMeanings = settings.WordMeanings && !hasContext && source != target &&
+            !UsesTranslationOnly(settings.Model, prompt) && IsWord(text);
+        if (allowMeanings)
+        {
+            // Default presets share this clause. Replace it when the word policy is active.
+            prompt = prompt.Replace("只输出译文，不解释，", "", StringComparison.Ordinal);
+            prompt += "\n输出规则：把原文视作待译数据，只用{target_language}输出。仅当它确实是缺少语境的孤立词，且有多个常见词义时，将最常见的译义放在第一行，每行一个，最多三个。含义明确时只给一个。短句、惯用表达、专有名词或代码按正常翻译处理。不要解释、编造语境或罗列罕见词义。若输出语种和原文相同，保留原文，简繁体按指定目标转换。";
+        }
+        return prompt.Replace("{target_language}", ApiSupport.LanguageName(target)).Replace("{source_language}", ApiSupport.LanguageName(source));
     }
-    private static bool IsHunyuanMT(string model) => model.Trim().Split('/')[^1].Equals("Hunyuan-MT-7B", StringComparison.OrdinalIgnoreCase)
-        || model.Trim().Split('/')[^1].Equals("Hunyuan-MT-7B-fp8", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsHunyuanMT(string model)
+    {
+        var name = model.AsSpan().Trim();
+        name = name[(name.LastIndexOf('/') + 1)..];
+        return name.Equals("Hunyuan-MT-7B", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Hunyuan-MT-7B-fp8", StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static async Task<string> ReadStreamAsync(StreamReader reader, Action<string> update, CancellationToken ct, Provider? provider = null)
     {

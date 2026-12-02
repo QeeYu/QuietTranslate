@@ -25,7 +25,8 @@ public sealed partial class App : Application
     private ManualWindow? manual;
     private CancellationTokenSource? operation;
     private readonly SemaphoreSlim preparation = new(1, 1);
-    private bool exiting, paused, recording, blocked, manageStartup;
+    private bool exiting, paused, recording, blocked;
+    private bool manageStartup = true;
     private (bool Blocked, bool ManualBlocked, bool SpeechActive)? appliedHotkeyPolicy;
     private Mutex? instance;
     private EventWaitHandle? showWindow;
@@ -150,7 +151,14 @@ public sealed partial class App : Application
         if (exiting) return;
         bubble?.Close(); selectionTrigger?.Hide();
         if (settingsWindow != null) { settingsWindow.WindowState = WindowState.Normal; settingsWindow.Activate(); return; }
-        settingsWindow = new SettingsWindow(settings, value =>
+        settingsWindow = CreateSettingsWindow();
+        settingsWindow.RecordingChanged += value => { recording = value; if (value) { hotkeys?.Suspend(); if (selectionTrigger != null) selectionTrigger.Enabled = false; } else if (!exiting) RefreshState(true); };
+        settingsWindow.Closed += (_, _) => { settingsWindow = null; recording = false; if (!exiting) RefreshState(true); }; settingsWindow.Show();
+        if (hotkeys != null) settingsWindow.ReportHotkeys(hotkeys);
+    }
+    internal SettingsWindow CreateSettingsWindow()
+    {
+        return new SettingsWindow(settings, value =>
         {
 
             value.WindowSizes = settings.WindowSizes;
@@ -167,11 +175,11 @@ public sealed partial class App : Application
             }
             catch { settings = old; Ui.Theme = old.Theme; SmoothScroll.Speed = old.WheelScrollSpeed; RefreshState(true); throw; }
 
-        }, launchAtSignIn: manageStartup ? StartupRegistration.IsEnabled() : null, saveStartup: manageStartup ? StartupRegistration.SetEnabled : null);
-        settingsWindow.RecordingChanged += value => { recording = value; if (value) { hotkeys?.Suspend(); if (selectionTrigger != null) selectionTrigger.Enabled = false; } else if (!exiting) RefreshState(true); };
-        settingsWindow.Closed += (_, _) => { settingsWindow = null; recording = false; if (!exiting) RefreshState(true); }; settingsWindow.Show();
-        if (hotkeys != null) settingsWindow.ReportHotkeys(hotkeys);
+        },
+            launchAtSignIn: manageStartup ? StartupRegistration.IsEnabled() : null,
+            saveStartup: manageStartup ? StartupRegistration.SetEnabled : null);
     }
+
     private void OpenManual(string? text = null, string source = "auto")
     {
         RefreshState(); if (exiting || (blocked && (settings.PauseManual || mode == AppMode.Paused))) return;

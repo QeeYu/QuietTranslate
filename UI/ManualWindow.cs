@@ -194,7 +194,7 @@ internal sealed class ManualWindow : Window
             if (!closed && !ct.IsCancellationRequested && version == revision)
             {
                 Output.Text = result; Output.Opacity = 1; copy.IsEnabled = true; lastSignature = signature; SetStatus(source == target ? "语言相同 · 已保留原文" : "已完成 · " + Settings.Name(provider), "Accent");
-                if (TranslationService.IsWord(text)) status.ToolTip = "短词可能有歧义，可指定源语言或补充上下文。";
+                status.ToolTip = source != target && TranslationService.IsWord(text) ? "短词可能有歧义，可指定源语言或补充完整句子。" : null;
 
             }
         }

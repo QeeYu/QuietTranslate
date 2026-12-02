@@ -118,22 +118,23 @@ internal sealed partial class SettingsWindow : Window
         Ui.Bind(apply, Control.BackgroundProperty, "Accent"); Ui.Bind(apply, Control.ForegroundProperty, "OnAccent");
         var content = new StackPanel { Margin = new Thickness(26, 0, 26, 0) }; foreach (var p in pages) content.Children.Add(p); pageScroll.Content = content; right.Children.Add(pageScroll);
 
-        if (saveStartup != null)
+        var startup = Card(GeneralPage, "开机启动");
+        bool canManageStartup = saveStartup != null;
+        var launch = new CheckBox { Name = "LaunchAtSignIn", Content = "登录 Windows 后自动启动", IsChecked = launchAtSignIn == true, IsEnabled = canManageStartup };
+        var startupStatus = Ui.Hint(canManageStartup
+            ? "登录后在托盘运行。移动程序后，可在新位置重新应用。"
+            : "当前运行环境无法修改 Windows 启动项。");
+        startupStatus.Margin = new Thickness(0, 8, 0, 0);
+        var applyStartup = new Button { Name = "ApplyStartupSettings", Content = "应用启动设置", IsEnabled = canManageStartup, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+        applyStartup.Click += (_, _) =>
         {
-            var startup = Card(GeneralPage, "开机启动");
-            var launch = new CheckBox { Name = "LaunchAtSignIn", Content = "登录 Windows 后自动启动", IsChecked = launchAtSignIn == true };
-            var startupStatus = Ui.Hint("登录后在托盘运行。移动程序后，可在新位置重新应用。");
-            startupStatus.Margin = new Thickness(0, 8, 0, 0);
-            var applyStartup = new Button { Name = "ApplyStartupSettings", Content = "应用启动设置", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
-            applyStartup.Click += (_, _) =>
-            {
-                try { startupStatus.Text = saveStartup(launch.IsChecked == true); Ui.Bind(startupStatus, TextBlock.ForegroundProperty, "Accent"); }
-                catch (Exception ex) { startupStatus.Text = "启动设置未能应用。 " + ex.Message; Ui.Bind(startupStatus, TextBlock.ForegroundProperty, "Warning"); }
-            };
-            startup.Children.Add(launch);
-            startup.Children.Add(applyStartup);
-            startup.Children.Add(startupStatus);
-        }
+            if (saveStartup == null) return;
+            try { startupStatus.Text = saveStartup(launch.IsChecked == true); Ui.Bind(startupStatus, TextBlock.ForegroundProperty, "Accent"); }
+            catch (Exception ex) { startupStatus.Text = "启动设置未能应用。 " + ex.Message; Ui.Bind(startupStatus, TextBlock.ForegroundProperty, "Warning"); }
+        };
+        startup.Children.Add(launch);
+        startup.Children.Add(applyStartup);
+        startup.Children.Add(startupStatus);
         var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 0) }; Card(GeneralPage, "界面主题").Children.Add(themeRow);
         foreach (var pair in new[] { (ThemeMode.System, "系统"), (ThemeMode.Light, "浅色"), (ThemeMode.Dark, "深色") })
         {
@@ -206,7 +207,11 @@ internal sealed partial class SettingsWindow : Window
         LanguageChoice(manual, "默认源语言", draft.ManualSource, true, v => draft.ManualSource = v); LanguageChoice(manual, "默认目标语言", draft.ManualTarget, false, v => draft.ManualTarget = v); Toggle(manual, "输入翻译栏始终置顶", draft.ManualTopmost, v => draft.ManualTopmost = v);
         Toggle(manual, "总暂停时也关闭输入翻译快捷键", draft.PauseManual, v => draft.PauseManual = v);
         manual.Children.Add(Ui.Hint("输入法确认文字后才开始计时。Ctrl+Enter 立即翻译，Enter 换行。再次按输入栏快捷键或按 Esc 关闭并清空内容。"));
-        var word = Card(5, "孤立单词与语种歧义"); word.Children.Add(Ui.Hint("遇到多义词可指定源语言，或补充完整句子。使用 AI 单词模式时，最多显示三个常见释义。"));
+        var word = Card(5, "孤词释义");
+        word.Children.Add(Ui.Hint("按翻译服务设置。输入栏可选择与划词不同的服务，请打开输入栏正在使用的服务来设置。"));
+        var openWordSettings = new Button { Content = "前往翻译服务", Name = "OpenWordService", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+        openWordSettings.Click += (_, _) => ShowPage(2);
+        word.Children.Add(openWordSettings);
         UpdatePreview(); ShowPage(GeneralPage);
         apply.Click += (_, _) =>
         {

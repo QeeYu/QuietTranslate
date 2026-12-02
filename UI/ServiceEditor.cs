@@ -22,7 +22,9 @@ internal sealed class ServiceEditor : StackPanel
     private readonly PasswordBox key = new();
     private readonly TextBlock keyStatus = new() { Name = "ServiceKeyStatus", TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly Border keyBadge = new() { CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, -5, 0, 12) };
-    private readonly CheckBox thinking = new() { Content = "使用此平台的关闭思考参数（仅支持的平台生效）" }, word = new() { Content = "孤立单词显示少量常见释义（通用 AI）" }, anonymous = new() { Content = "此服务无需密钥（如本机服务）" }, form = new() { Content = "使用表单编码（默认 POST JSON）" };
+    private readonly CheckBox thinking = new() { Content = "使用此平台的关闭思考参数（仅支持的平台生效）" }, word = new() { Name = "WordMeanings", Content = "孤词有歧义时显示常见释义" }, anonymous = new() { Content = "此服务无需密钥（如本机服务）" }, form = new() { Content = "使用表单编码（默认 POST JSON）" };
+    private readonly StackPanel wordOptions = new() { Margin = new Thickness(0, 8, 0, 12) };
+    private readonly TextBlock wordStatus = Ui.Hint("");
     private readonly StackPanel modelArea = new(), idArea = new(), regionArea = new(), aiArea = new(), customArea = new(), templateArea = new();
     private readonly Expander promptOptions = new(), customOptions = new();
     private readonly TextBlock note = Ui.Hint("");
@@ -73,7 +75,16 @@ internal sealed class ServiceEditor : StackPanel
         var forget = new Button { Content = "删除此地址的密钥", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 8) };
         forget.Name = ocr ? "ForgetOcrKey" : "ForgetServiceKey";
         forget.Click += (_, _) => { Commit(); pending[Target()] = ""; if (NeedsIdentity) { pending[Target() + "/id"] = ""; Config.AppId = ""; appId.Clear(); } key.Clear(); RefreshCredentialStatus(); note.Text = "保存并应用后删除密钥及相关应用标识。"; }; Children.Add(forget);
-        if (!ocr) { aiArea.Children.Add(thinking); aiArea.Children.Add(word); }
+        if (!ocr)
+        {
+            aiArea.Children.Add(thinking);
+            wordOptions.Children.Add(word);
+            wordOptions.Children.Add(wordStatus);
+            // Keep the output option alongside the model, outside the advanced prompt editor.
+            modelArea.Children.Add(wordOptions);
+            model.TextChanged += (_, _) => { if (!loading) UpdateWordOptions(); };
+            prompt.TextChanged += (_, _) => { if (!loading) UpdateWordOptions(); };
+        }
         else
         {
             Add(aiArea, "思考模式", visionThinking);
@@ -206,7 +217,16 @@ internal sealed class ServiceEditor : StackPanel
             OcrProvider.GoogleVision => "需要开通 Cloud Vision 和项目计费。每月前 1,000 个相关计费单元免费；超额按服务商规则计费。",
             OcrProvider.VisionAI => "仅支持兼容 Chat Completions 且接受图片的模型。识别费用由模型平台收取，不能使用纯文字模型。", _ => "使用你自己的 OCR 服务；图片字段和返回路径均可设置。" } : Provider switch {
                 Provider.Qwen => "地址随地域、工作空间而异，请以控制台提供的地址为准。", Provider.Doubao => "模型名或推理接入点 ID 请从火山方舟控制台复制。", Provider.Kimi => "不同模型的思考参数可能不同；本工具不向 Kimi 发送 DeepSeek 专有参数。", _ => "密钥由 Windows 凭据管理器保护。源语言默认自动识别，不保留翻译历史或结果缓存。" };
-        loading = false; RefreshCredentialStatus();
+        loading = false; UpdateWordOptions(); RefreshCredentialStatus();
+    }
+    private void UpdateWordOptions()
+    {
+        if (ocr) return;
+        bool translationOnly = TranslationService.UsesTranslationOnly(model.Text, prompt.Text);
+        word.IsEnabled = !translationOnly;
+        wordStatus.Text = translationOnly
+            ? "当前模型或「仅翻译」预设只返回译文。"
+            : "当前服务的划词和输入翻译都可使用。歧义词最多给三个常见义，短句照常翻译。";
     }
     private static ServiceSettings Clone(ServiceSettings s) => JsonSerializer.Deserialize<ServiceSettings>(JsonSerializer.Serialize(s))!;
     private void InvalidateModels() { modelRevision++; modelList.ItemsSource = null; modelList.Visibility = Visibility.Collapsed; }
