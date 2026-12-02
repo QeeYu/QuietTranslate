@@ -49,4 +49,11 @@ jobs:
         run: |
           $archive = "release/QuietTranslate-$($env:RELEASE_TAG.Substring(1))-Windows-x64.zip"
           if (!(Test-Path -LiteralPath $archive)) { throw 'Tag does not match the project version' }
+          $existing = gh release view $env:RELEASE_TAG --json assets --jq '.assets[].name' 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ($existing -notcontains (Split-Path -Leaf $archive) -or $existing -notcontains 'SHA256SUMS.txt') {
+              throw 'The existing release is missing a required asset'
+            }
+            exit 0
+          }
           gh release create $env:RELEASE_TAG $archive release/SHA256SUMS.txt --verify-tag --generate-notes
