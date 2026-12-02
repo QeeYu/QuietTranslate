@@ -26,6 +26,7 @@ public sealed partial class App : Application
     private CancellationTokenSource? operation;
     private readonly SemaphoreSlim preparation = new(1, 1);
     private bool exiting, paused, recording, blocked, manageStartup;
+    private (bool Blocked, bool ManualBlocked, bool SpeechActive)? appliedHotkeyPolicy;
     private Mutex? instance;
     private EventWaitHandle? showWindow;
     private RegisteredWaitHandle? showWindowRegistration;
@@ -62,7 +63,7 @@ public sealed partial class App : Application
 
         hotkeys = new Hotkeys();
         hotkeys.Pressed += id => { if (recording) return; if (id == 3) TogglePause(); else if (id == 4) ToggleManual(); else _ = ExecuteAsync(id == 2); };
-        selectionTrigger = new SelectionTrigger((source, anchor, text) => _ = ExecuteAsync(false, source, anchor, text), () => settings, () => mode == AppMode.Compatibility);
+        selectionTrigger = new SelectionTrigger((source, anchor, text, copySelection) => _ = ExecuteAsync(false, source, anchor, text, forceClipboard: copySelection), () => settings, () => mode == AppMode.Compatibility);
 
         trayMenu = new TrayMenu(() => OpenManual(), OpenImage, TogglePause, OpenSettings, () => Shutdown());
         tray = new Forms.NotifyIcon { Icon = AppIcons.Active, Text = "轻译 · 已启用", Visible = true }; tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(OpenSettings));
@@ -95,8 +96,23 @@ public sealed partial class App : Application
         mode = rule?.Mode ?? AppMode.Normal; sourceLanguage = rule?.SourceLanguage ?? "auto";
         bool nextBlocked = paused || mode == AppMode.Paused;
 
-        try { hotkeys.Apply(settings, nextBlocked, nextBlocked && (settings.PauseManual || mode == AppMode.Paused)); }
-        catch (Exception ex) { if (force) throw; if (tray != null) tray.Text = "轻译 · 快捷键冲突，请打开设置"; System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
+        bool manualBlocked = nextBlocked && (settings.PauseManual || mode == AppMode.Paused);
+        const bool speechActive = false;
+        var nextPolicy = (nextBlocked, manualBlocked, speechActive);
+        if (force || appliedHotkeyPolicy != nextPolicy)
+        {
+            try
+            {
+                hotkeys.Apply(settings, nextBlocked, manualBlocked, speechActive);
+                appliedHotkeyPolicy = nextPolicy;
+            }
+            catch (Exception ex)
+            {
+                appliedHotkeyPolicy = null;
+                if (force) throw;
+                Debug.WriteLine(ex.GetType().Name);
+            }
+        }
         if (selectionTrigger != null) try { selectionTrigger.Enabled = !nextBlocked && settings.SelectionButtonEnabled && mode != AppMode.HotkeysOnly; } catch { if (tray != null) tray.Text = "轻译 · 选词监听不可用"; }
 
         if (nextBlocked && !blocked) { operation?.Cancel(); bubble?.Close(); selectionTrigger?.Hide(); if (settings.PauseManual || mode == AppMode.Paused) manual?.CancelTranslation(); }
@@ -133,7 +149,7 @@ public sealed partial class App : Application
             try
             {
                 Hotkeys.Validate(value);
-                StartupRegistration.SaveWith(manageStartup ? value.LaunchAtSignIn : null, value.Save);
+                value.Save();
                 settings = value;
                 Ui.Theme = settings.Theme; SmoothScroll.Speed = settings.WheelScrollSpeed;
                 RefreshState(true); bubble?.ApplyAppearance(value); manual?.RefreshOptions();
@@ -141,7 +157,7 @@ public sealed partial class App : Application
             }
             catch { settings = old; Ui.Theme = old.Theme; SmoothScroll.Speed = old.WheelScrollSpeed; RefreshState(true); throw; }
 
-        }, launchAtSignIn: manageStartup ? StartupRegistration.IsEnabled() : null);
+        }, launchAtSignIn: manageStartup ? StartupRegistration.IsEnabled() : null, saveStartup: manageStartup ? StartupRegistration.SetEnabled : null);
         settingsWindow.RecordingChanged += value => { recording = value; if (value) { hotkeys?.Suspend(); if (selectionTrigger != null) selectionTrigger.Enabled = false; } else if (!exiting) RefreshState(true); };
         settingsWindow.Closed += (_, _) => { settingsWindow = null; recording = false; if (!exiting) RefreshState(true); }; settingsWindow.Show();
         if (hotkeys != null) settingsWindow.ReportHotkeys(hotkeys);
@@ -174,7 +190,7 @@ public sealed partial class App : Application
         var view = new BubbleWindow(anchor, foreground, settings.BubbleOpacity, settings.BubbleFontSize, textColor: settings.BubbleTextColor); view.ApplyAppearance(settings);
         view.Dismissed += () => { owner.Cancel(); if (ReferenceEquals(bubble, view)) bubble = null; }; bubble = view; view.Show(); return view;
     }
-    private async Task ExecuteAsync(bool screenshot, IntPtr expectedWindow = default, Native.Rect? selectionAnchor = null, string? snapshot = null, string? imagePath = null)
+    private async Task ExecuteAsync(bool screenshot, IntPtr expectedWindow = default, Native.Rect? selectionAnchor = null, string? snapshot = null, string? imagePath = null, bool forceClipboard = false)
     {
         RefreshState(); if (exiting || blocked || recording) return;
         var foreground = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(foreground, out uint process); if (process == Environment.ProcessId && !screenshot) return;
@@ -199,8 +215,8 @@ public sealed partial class App : Application
             }
             else
             {
-                if (snapshot != null && !SelectionReader.PreferClipboard(foreground)) source = snapshot;
-                else { var selected = await SelectionReader.GetAsync(foreground, settings.CopyWaitMs, ct); if (selected.Bounds.HasValue) anchor = selected.Bounds.Value; source = selected.Text; }
+                if (snapshot != null && !forceClipboard && !SelectionReader.PreferClipboard(foreground)) source = snapshot;
+                else { var selected = await SelectionReader.GetAsync(foreground, settings.CopyWaitMs, ct, forceClipboard); if (selected.Bounds.HasValue) anchor = selected.Bounds.Value; source = selected.Text; }
                 ct.ThrowIfCancellationRequested(); view = ShowBubble(anchor, foreground, owner);
             }
             ct.ThrowIfCancellationRequested(); preparation.Release(); acquired = false;

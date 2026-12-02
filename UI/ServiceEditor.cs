@@ -117,7 +117,7 @@ internal sealed class ServiceEditor : StackPanel
         key.PasswordChanged += (_, _) => { if (!loading) RefreshCredentialStatus(); };
         endpoint.TextChanged += (_, _) => { if (!loading) { InvalidateModels(); RefreshCredentialStatus(); } };
         anonymous.Checked += (_, _) => { if (!loading) RefreshCredentialStatus(); }; anonymous.Unchecked += (_, _) => { if (!loading) RefreshCredentialStatus(); };
-        loading = true; choice.SelectedIndex = editing; loading = false; Load();
+        loading = true; choice.SelectedIndex = editing; loading = false; Load(); savedService = Snapshot();
     }
     private void RefreshProfiles() { loading = true; profiles.ItemsSource = draft.SavedServices.Keys.ToArray(); loading = false; }
     internal void Commit()
@@ -129,13 +129,21 @@ internal sealed class ServiceEditor : StackPanel
         if (int.TryParse(outputTokens.Text, out int tokens)) s.MaxOutputTokens = tokens;
         if (ocr) s.VisionThinking = (VisionThinkingMode)Math.Max(0, visionThinking.SelectedIndex);
         if (key.Password.Length > 0) { if (!string.IsNullOrWhiteSpace(key.Password)) pending[Target()] = key.Password.Trim(); key.Clear(); }
-        if (NeedsIdentity) pending[Target() + "/id"] = s.AppId;
+        if (NeedsIdentity && s.AppId != loadedIdentity) pending[Target() + "/id"] = s.AppId;
         if (ocr) draft.OcrProvider = OcrProvider; else draft.Provider = Provider;
         // Update an already named profile as the user edits it, without writing any secret to JSON.
         if (!ocr && s.CredentialId.Length > 0) foreach (var p in draft.SavedServices.Values) if (p.Provider == Provider && p.Settings.CredentialId == s.CredentialId) p.Settings = Clone(s);
         RefreshCredentialStatus();
     }
     internal string Target() => ocr ? OcrService.SecretTarget(OcrProvider, Config) : Credentials.Target(Provider, Config);
+    private string savedService = "";
+    private string Snapshot() => editing + ":" + outputTokens.Text + ":" + JsonSerializer.Serialize(Config);
+    internal void CommitForSave()
+    {
+        Commit();
+        if (Snapshot() != savedService) ValidateFields();
+    }
+    internal void MarkSaved() { savedService = Snapshot(); RefreshCredentialStatus(); }
     private bool NeedsIdentity => (!ocr && Provider is Provider.Baidu or Provider.Tencent or Provider.Youdao) || (ocr && OcrProvider is OcrProvider.Tencent or OcrProvider.Baidu);
     internal string Secret() => pending.TryGetValue(Target(), out var value) ? value : Credentials.Get(Target());
     internal void RefreshCredentialStatus()
@@ -158,7 +166,11 @@ internal sealed class ServiceEditor : StackPanel
     }
     internal void Validate()
     {
-        Commit(); if (ocr && OcrProvider == OcrProvider.Windows) return;
+        Commit(); ValidateFields();
+    }
+    private void ValidateFields()
+    {
+        if (ocr && OcrProvider == OcrProvider.Windows) return;
         if (((!ocr && Settings.IsAI(Provider)) || (ocr && OcrProvider == OcrProvider.VisionAI)) &&
             (!int.TryParse(outputTokens.Text, out int tokens) || tokens is < 256 or > 65536)) throw new ArgumentException("最大输出 tokens 须为 256–65536，并在当前模型支持范围内。");
         ApiSupport.Endpoint(Config.Endpoint);

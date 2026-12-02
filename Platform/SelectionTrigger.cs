@@ -13,7 +13,7 @@ namespace QuietTranslate;
 internal sealed class SelectionTrigger : IDisposable
 {
     private readonly Native.HookProc mouseProc, keyboardProc;
-    private readonly Action<IntPtr, Native.Rect, string?> translate;
+    private readonly Action<IntPtr, Native.Rect, string?, bool> translate;
     private readonly Func<Settings> options;
     private readonly Func<bool> compatibility;
     private IntPtr hook, keyHook, dragWindow, lastWindow;
@@ -30,6 +30,8 @@ internal sealed class SelectionTrigger : IDisposable
     internal string State { get; private set; } = "idle";
     internal SelectionTrigger(Action<IntPtr, Native.Rect> translate) : this((w, r, _) => translate(w, r), () => new Settings(), () => false) { }
     internal SelectionTrigger(Action<IntPtr, Native.Rect, string?> translate, Func<Settings> options, Func<bool> compatibility)
+        : this((window, anchor, text, _) => translate(window, anchor, text), options, compatibility) { }
+    internal SelectionTrigger(Action<IntPtr, Native.Rect, string?, bool> translate, Func<Settings> options, Func<bool> compatibility)
     { this.translate = translate; this.options = options; this.compatibility = compatibility; mouseProc = Mouse; keyboardProc = Keyboard; }
     internal bool Enabled
     {
@@ -113,17 +115,17 @@ internal sealed class SelectionTrigger : IDisposable
             bool doubled = window == lastWindow && time - lastUpTime <= System.Windows.Forms.SystemInformation.DoubleClickTime && Math.Abs(point.X - lastUp.X) < 5 && Math.Abs(point.Y - lastUp.Y) < 5;
             lastUp = point; lastUpTime = time; lastWindow = window;
             Native.GetWindowRect(window, out var now);
-            if ((dragged || doubled) && SameRect(now, originalWindow)) Queue(window, point, false);
+            if ((dragged || doubled) && SameRect(now, originalWindow)) Queue(window, point, false, dragged ? down : null);
             else State = $"released: drag={dragged}, sameWindowBounds={SameRect(now, originalWindow)}";
         }
     }
-    private void Queue(IntPtr window, Native.Point point, bool keyboard)
+    private void Queue(IntPtr window, Native.Point point, bool keyboard, Native.Point? dragStart = null)
     {
         State = "queued";
         pending?.Cancel(); pending?.Dispose(); pending = new CancellationTokenSource();
-        _ = ShowAfterSelectionAsync(window, point, keyboard, pending.Token);
+        _ = ShowAfterSelectionAsync(window, point, keyboard, pending.Token, dragStart);
     }
-    private async Task ShowAfterSelectionAsync(IntPtr window, Native.Point point, bool keyboard, CancellationToken ct)
+    private async Task ShowAfterSelectionAsync(IntPtr window, Native.Point point, bool keyboard, CancellationToken ct, Native.Point? dragStart)
     {
         try
         {
@@ -131,27 +133,31 @@ internal sealed class SelectionTrigger : IDisposable
             if (!Enabled || Native.GetForegroundWindow() != window) { State = "probe skipped: source not active"; return; }
             Native.GetWindowThreadProcessId(window, out uint process); if (process == Environment.ProcessId) return;
             bool clipboardOnClick = SelectionReader.PreferClipboard(window);
+            var browserStart = dragStart.HasValue && SelectionReader.IsBrowser(window) ? dragStart : null;
             SelectionReader.Selection? selected = null;
             // Latest gesture retries while a cancelled probe/old button monitor is releasing UIA.
             for (int attempt = 0; attempt < (clipboardOnClick ? 1 : 8); attempt++)
             {
                 ct.ThrowIfCancellationRequested();
                 if (!Enabled || Native.GetForegroundWindow() != window) return;
-                selected = await SelectionReader.TryDirectAsync(window, ct, point, onlyCheckPassword: clipboardOnClick);
+                selected = await SelectionReader.TryDirectAsync(window, ct, point, onlyCheckPassword: clipboardOnClick, browserDragStart: browserStart);
                 State = $"probe {attempt}: {SelectionReader.ProbeState}, selected={selected != null}";
                 if (selected != null || SelectionReader.ProtectedWindow == window) break;
-                if (!clipboardOnClick) await Task.Delay(85, ct);
+                if (!clipboardOnClick && attempt < 7) await Task.Delay(85, ct);
             }
             ct.ThrowIfCancellationRequested();
             if (SelectionReader.ProtectedWindow == window) return;
+            bool browserFallback = selected?.BrowserTextOnly == true;
+            if (browserFallback) selected = null;
             bool guessed = selected == null;
-            if (guessed && (keyboard || !(compatibility() || clipboardOnClick))) return;
+            if (guessed && (keyboard || !(compatibility() || clipboardOnClick || browserFallback))) return;
+            clipboardOnClick |= browserFallback;
             var pointerAnchor = new Native.Rect { Left = point.X, Right = point.X, Top = point.Y, Bottom = point.Y };
             var anchor = clipboardOnClick ? pointerAnchor : selected?.Bounds ?? pointerAnchor;
             if (Native.GetForegroundWindow() != window) return;
             if (popup != null && popup.SourceText == selected?.Text && SameRect(popup.Anchor, anchor)) return;
             popup?.Close();
-            var button = new SelectionButtonWindow(window, anchor, clipboardOnClick ? null : selected?.Text, options(), guessed, (text) => { Hide(); translate(window, pointerAnchor, text); }, point, !clipboardOnClick); popup = button;
+            var button = new SelectionButtonWindow(window, anchor, clipboardOnClick ? null : selected?.Text, options(), guessed, (text) => { Hide(); translate(window, pointerAnchor, text, browserFallback); }, point, !clipboardOnClick); popup = button;
             button.Closed += (_, _) => { if (ReferenceEquals(popup, button)) popup = null; };
             button.Show();
             State = "button shown";

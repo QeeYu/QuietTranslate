@@ -19,8 +19,6 @@ public sealed class Settings
 
     public Dictionary<string, WindowSize> WindowSizes { get; set; } = new();
 
-    [System.Text.Json.Serialization.JsonIgnore]
-    internal bool? LaunchAtSignIn { get; set; }
     public bool PauseManual { get; set; }
     public string ManualSource { get; set; } = "auto";
     public string ManualTarget { get; set; } = "zh-Hans";

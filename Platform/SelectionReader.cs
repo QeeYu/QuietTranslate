@@ -16,7 +16,7 @@ internal static class SelectionReader
     private static readonly HashSet<uint> probing = new();
     internal static IntPtr ProtectedWindow { get; private set; }
     internal static string ProbeState { get; private set; } = "idle";
-    internal sealed record Selection(string Text, Native.Rect? Bounds, bool UsedClipboard);
+    internal sealed record Selection(string Text, Native.Rect? Bounds, bool UsedClipboard, bool BrowserTextOnly = false);
 
     // Discord's accessibility ranges can include unselected timestamps and reaction/action labels.
     // Only an explicit translation action may copy; never scrub words from a user's selection.
@@ -32,6 +32,20 @@ internal static class SelectionReader
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
+    internal static bool IsBrowser(IntPtr window)
+    {
+        Native.GetWindowThreadProcessId(window, out uint pid);
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            return process.ProcessName.ToLowerInvariant() is "msedge" or "chrome" or "brave" or "vivaldi" or "opera" or "firefox" or "waterfox" or "chromium";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    private static bool ProviderUnavailable(Exception error) =>
+        error is ElementNotAvailableException or InvalidOperationException or COMException or NotSupportedException;
+
     public static async Task WaitForReleaseAsync(CancellationToken ct)
     {
         for (int i = 0; i < 150; i++)
@@ -45,7 +59,7 @@ internal static class SelectionReader
 
     // UI Automation is optional: some Electron/Discord builds do not expose text ranges.
     // A stuck provider blocks only its own process. Bound outstanding probes to avoid accumulating threads.
-    public static async Task<Selection?> TryDirectAsync(IntPtr foreground, CancellationToken ct, Native.Point? selectionPoint = null, bool onlyCheckPassword = false)
+    public static async Task<Selection?> TryDirectAsync(IntPtr foreground, CancellationToken ct, Native.Point? selectionPoint = null, bool onlyCheckPassword = false, Native.Point? browserDragStart = null)
     {
         ct.ThrowIfCancellationRequested();
         Native.GetWindowThreadProcessId(foreground, out uint probeProcess);
@@ -65,42 +79,76 @@ internal static class SelectionReader
                 if (onlyCheckPassword) { ProbeState = "clipboard selection policy"; return (Selection?)null; }
                 Selection? ReadSelection(AutomationElement? candidate)
                 {
-                probeToken.ThrowIfCancellationRequested();
-                ProbeState = "checking text pattern";
-                if (candidate == null || candidate.Current.ProcessId != process || candidate.Current.IsPassword ||
-                    !candidate.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) return null;
-                var ranges = ((TextPattern)pattern).GetSelection();
-                probeToken.ThrowIfCancellationRequested();
-                ProbeState = "reading selected ranges";
-                if (ranges.Length == 0) return null;
-                var selected = new System.Text.StringBuilder();
-                foreach (var range in ranges)
-                {
                     probeToken.ThrowIfCancellationRequested();
-                    selected.Append(range.GetText(Math.Max(1, 8001 - selected.Length)));
-                    if (selected.Length >= 8001) break;
+                    try
+                    {
+                        if (candidate == null || candidate.Current.ProcessId != process || candidate.Current.IsPassword ||
+                            !candidate.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) return null;
+
+                        var ranges = ((TextPattern)pattern).GetSelection();
+                        if (ranges == null || ranges.Length == 0) return null;
+                        var selected = new System.Text.StringBuilder();
+                        foreach (var range in ranges)
+                        {
+                            probeToken.ThrowIfCancellationRequested();
+                            selected.Append(range.GetText(Math.Max(1, 8001 - selected.Length)));
+                            if (selected.Length >= 8001) break;
+                        }
+                        string text = selected.ToString();
+                        if (string.IsNullOrWhiteSpace(text)) return null;
+                        Native.Rect? bounds = null;
+                        try
+                        {
+                            var rectangles = ranges[^1].GetBoundingRectangles();
+                            if (rectangles.Length > 0 && !rectangles[^1].IsEmpty)
+                            {
+                                var r = rectangles[^1];
+                                bounds = new Native.Rect { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom };
+                            }
+                        }
+                        catch (Exception ex) when (ProviderUnavailable(ex)) { }
+                        return new Selection(text, bounds, false);
+                    }
+                    catch (Exception ex) when (ProviderUnavailable(ex)) { return null; }
                 }
-                if (string.IsNullOrWhiteSpace(selected.ToString())) return null;
-                var rectangles = ranges[^1].GetBoundingRectangles();
-                Native.Rect? bounds = null;
-                if (rectangles.Length > 0 && !rectangles[^1].IsEmpty)
-                { var r = rectangles[^1]; bounds = new Native.Rect { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom }; }
-                return new Selection(selected.ToString(), bounds, false);
-                }
-                // Mouse gestures use their release point, even if the pointer has since moved away.
-                // Table cells can be many raw-tree levels below the document that owns the selection.
-                if (selectionPoint == null)
-                { var focused = ReadSelection(element); if (focused != null) { ProbeState = "selected text read"; return focused; } }
-                var cursor = selectionPoint ?? Native.Cursor(); var near = AutomationElement.FromPoint(new System.Windows.Point(cursor.X, cursor.Y));
-                for (int depth = 0; near != null && depth < 16; depth++)
+
+                Selection? Walk(Native.Point point, out AutomationElement? document, out bool textHit)
                 {
-                    probeToken.ThrowIfCancellationRequested();
-                    if (near.Current.ProcessId != process) break;
-                    var selection = ReadSelection(near); if (selection != null) return selection;
-                    near = TreeWalker.RawViewWalker.GetParent(near);
+                    document = null;
+                    textHit = false;
+                    try
+                    {
+                        var near = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y));
+                        for (int depth = 0; near != null && depth < 24; depth++)
+                        {
+                            probeToken.ThrowIfCancellationRequested();
+                            var current = near.Current;
+                            if (current.ProcessId != process) break;
+                            if (current.IsPassword) { password = true; return null; }
+                            var type = current.ControlType;
+                            if (depth <= 1 && type == ControlType.Text) textHit = true;
+                            if (type == ControlType.Document) document ??= near;
+                            if (ReadSelection(near) is { } result) return result;
+                            near = TreeWalker.RawViewWalker.GetParent(near);
+                        }
+                    }
+                    catch (Exception ex) when (ProviderUnavailable(ex)) { }
+                    return null;
                 }
-                if (selectionPoint != null)
-                { var focused = ReadSelection(element); if (focused != null) { ProbeState = "selected text read"; return focused; } }
+
+                if (selectionPoint == null && ReadSelection(element) is { } focused) return focused;
+                var selectedAtEnd = Walk(selectionPoint ?? Native.Cursor(), out var endDocument, out _);
+                if (password || selectedAtEnd != null) return selectedAtEnd;
+                if (selectionPoint != null && ReadSelection(element) is { } focusedAfterWalk) return focusedAfterWalk;
+                // Some browsers expose page text but provide no TextPattern selection range.
+                // A drag starting on page text and ending in the same document can offer explicit copy-on-click.
+                if (browserDragStart is { } start)
+                {
+                    var selectedAtStart = Walk(start, out var startDocument, out bool textHit);
+                    if (password || selectedAtStart != null) return selectedAtStart;
+                    if (textHit && startDocument != null && endDocument != null && startDocument.Equals(endDocument))
+                        return new Selection("", null, false, BrowserTextOnly: true);
+                }
                 ProbeState = "no readable text selection"; return (Selection?)null;
             }
             catch (Exception ex) { ProbeState = ex.GetType().Name; return (Selection?)null; }
@@ -113,13 +161,14 @@ internal static class SelectionReader
         var result = await task; if (password) ProtectedWindow = foreground; return result;
     }
 
-    public static async Task<Selection> GetAsync(IntPtr foreground, int waitMs, CancellationToken ct)
+    public static async Task<Selection> GetAsync(IntPtr foreground, int waitMs, CancellationToken ct, bool forceClipboard = false)
     {
         await WaitForReleaseAsync(ct);
         if (Native.GetForegroundWindow() != foreground) throw new InvalidOperationException("目标窗口已切换，请重新选中文字。");
-        var selection = await TryDirectAsync(foreground, ct, onlyCheckPassword: PreferClipboard(foreground));
+        bool preferClipboard = forceClipboard || PreferClipboard(foreground);
+        var selection = await TryDirectAsync(foreground, ct, onlyCheckPassword: preferClipboard);
         if (ProtectedWindow == foreground) throw new InvalidOperationException("密码输入区域不执行取词。");
-        return selection != null && !PreferClipboard(foreground) ? selection : new Selection(await ReadAsync(foreground, waitMs, ct), null, true);
+        return selection != null && !preferClipboard ? selection : new Selection(await ReadAsync(foreground, waitMs, ct), null, true);
     }
 
     public static async Task<string> ReadAsync(IntPtr foreground, int waitMs, CancellationToken ct)

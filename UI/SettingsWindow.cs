@@ -42,6 +42,8 @@ internal sealed partial class SettingsWindow : Window
     private readonly TextBlock appearanceHint = Ui.Hint("");
     private readonly ServiceEditor service, ocr;
     private bool night;
+    private int currentPage = -1;
+    private readonly Dictionary<int, double> pageOffsets = new();
     private readonly List<Button> themeButtons = new();
     private IntPtr keyboardHook;
     private Native.HookProc? keyboardProc;
@@ -49,7 +51,7 @@ internal sealed partial class SettingsWindow : Window
     internal event Action<bool>? RecordingChanged;
 
     public SettingsWindow(Settings settings, Action<Settings> save, bool? dark = null,
-        bool? launchAtSignIn = null)
+        bool? launchAtSignIn = null, Func<bool, string>? saveStartup = null)
     {
         draft = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!; this.save = save; night = dark ?? Ui.ResolveTheme(draft.Theme);
         foreach (var text in Hotkeys.Choices(settings)) try { originalHotkeys.Add(Hotkey.Parse(text)); } catch (ArgumentException) { }
@@ -104,15 +106,26 @@ internal sealed partial class SettingsWindow : Window
         for (int i = 0; i < pages.Length; i++) { int page = i; nav[i] = new Button { Content = Sections[i].Title, HorizontalContentAlignment = HorizontalAlignment.Left, BorderThickness = new Thickness(0), Padding = new Thickness(10, 9, 10, 9), Margin = new Thickness(0, 0, 0, 6), Name = i == 0 ? "SelectionTab" : i == 1 ? "AppearanceTab" : i == 2 ? "ServiceTab" : "Page" + i }; nav[i].Click += (_, _) => ShowPage(page); navigation.Children.Add(nav[i]); }
         var right = new DockPanel(); Grid.SetColumn(right, 1); root.Children.Add(right);
         var heading = new StackPanel { Margin = new Thickness(26, 22, 26, 14) }; title.FontSize = 24; title.FontWeight = FontWeights.SemiBold; heading.Children.Add(title); heading.Children.Add(subtitle); DockPanel.SetDock(heading, Dock.Top); right.Children.Add(heading);
-        var footer = new StackPanel { Margin = new Thickness(26, 12, 26, 20) }; footer.Children.Add(notice); var apply = new Button { Content = "保存并应用", Name = "SaveSettings", MinWidth = 150, HorizontalAlignment = HorizontalAlignment.Right, Background = new SolidColorBrush(Ui.Color("#247A85")), Foreground = Brushes.White, Margin = new Thickness(0, 10, 0, 0) }; footer.Children.Add(apply); DockPanel.SetDock(footer, Dock.Bottom); right.Children.Add(footer);
+        var footer = new StackPanel { Margin = new Thickness(26, 12, 26, 16) }; notice.MinHeight = 18; footer.Children.Add(notice); var apply = new Button { Content = "保存并应用", Name = "SaveSettings", MinWidth = 150, HorizontalAlignment = HorizontalAlignment.Right, Background = new SolidColorBrush(Ui.Color("#247A85")), Foreground = Brushes.White, Margin = new Thickness(0, 10, 0, 0) }; footer.Children.Add(apply); DockPanel.SetDock(footer, Dock.Bottom); right.Children.Add(footer);
         Ui.Bind(apply, Control.BackgroundProperty, "Accent"); Ui.Bind(apply, Control.ForegroundProperty, "OnAccent");
         var content = new StackPanel { Margin = new Thickness(26, 0, 26, 0) }; foreach (var p in pages) content.Children.Add(p); pageScroll.Content = content; right.Children.Add(pageScroll);
 
-        var startup = Card(0, "启动");
-        bool? launchOnLogin = launchAtSignIn;
-        var launch = new CheckBox { Name = "LaunchAtSignIn", Content = "登录 Windows 后自动启动", IsChecked = launchOnLogin == true, IsEnabled = launchOnLogin.HasValue };
-        startup.Children.Add(launch);
-        startup.Children.Add(Ui.Hint(launchOnLogin.HasValue ? "登录后在系统托盘运行。移动程序后，请在新位置重新保存设置。" : "当前无法读取 Windows 启动项。"));
+        if (saveStartup != null)
+        {
+            var startup = Card(0, "登录启动");
+            var launch = new CheckBox { Name = "LaunchAtSignIn", Content = "登录 Windows 后自动启动", IsChecked = launchAtSignIn == true };
+            var startupStatus = Ui.Hint("登录后在托盘运行。移动程序后，可在新位置重新应用。");
+            startupStatus.Margin = new Thickness(0, 8, 0, 0);
+            var applyStartup = new Button { Name = "ApplyStartupSettings", Content = "应用启动设置", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+            applyStartup.Click += (_, _) =>
+            {
+                try { startupStatus.Text = saveStartup(launch.IsChecked == true); Ui.Bind(startupStatus, TextBlock.ForegroundProperty, "Accent"); }
+                catch (Exception ex) { startupStatus.Text = "启动设置未能应用。 " + ex.Message; Ui.Bind(startupStatus, TextBlock.ForegroundProperty, "Warning"); }
+            };
+            startup.Children.Add(launch);
+            startup.Children.Add(applyStartup);
+            startup.Children.Add(startupStatus);
+        }
         var selection = Card(0, "划词按钮");
         selection.Children.Add(Ui.Hint("选中文字后，鼠标附近出现「译」。点击按钮或按划词快捷键开始翻译。"));
         Toggle(selection, "划词后显示浮动翻译按钮", draft.SelectionButtonEnabled, v => draft.SelectionButtonEnabled = v, "SelectionButtonEnabled");
@@ -177,11 +190,13 @@ internal sealed partial class SettingsWindow : Window
         {
             try
             {
-                foreach (var change in changes) change(); foreach (var change in lookChanges) change(); service.Validate(); ocr.Validate(); if (!ValidateHotkeys()) return;
+                foreach (var change in changes) change();
+                foreach (var change in lookChanges) change();
+                if (!ValidateHotkeys()) return;
+                if (!ValidateService(service, 2) || !ValidateService(ocr, 3)) return;
                 var value = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(draft))!;
-                value.LaunchAtSignIn = launchOnLogin.HasValue ? launch.IsChecked == true : null;
                 Credentials.SaveChanges(pendingKeys, () => save(value));
-                pendingKeys.Clear(); service.RefreshCredentialStatus(); ocr.RefreshCredentialStatus();
+                pendingKeys.Clear(); service.MarkSaved(); ocr.MarkSaved();
                 originalHotkeys.Clear(); foreach (var box in shortcutBoxes.Where(b => !string.IsNullOrWhiteSpace(b.Text))) originalHotkeys.Add(Hotkey.Parse(box.Text));
                 notice.Text = "已保存并立即生效。设置可以保持打开，切到其他应用即可翻译。";
             }
@@ -189,6 +204,11 @@ internal sealed partial class SettingsWindow : Window
         };
         Closed += (_, _) => { StopRecording(); lifetime.Cancel(); keyCleanup(); lifetime.Dispose(); };
         void keyCleanup() { pendingKeys.Clear(); notice.Text = ""; Content = null; }
+    }
+    private bool ValidateService(ServiceEditor editor, int page)
+    {
+        try { editor.CommitForSave(); return true; }
+        catch (Exception ex) { ShowPage(page); notice.Text = Sections[page].Title + " · " + ex.Message; return false; }
     }
     private void BuildRules()
     {
@@ -214,6 +234,9 @@ internal sealed partial class SettingsWindow : Window
     }
     internal void ShowPage(int page)
     {
+        if (currentPage == page) return;
+        if (currentPage >= 0) pageOffsets[currentPage] = pageScroll.VerticalOffset;
+        currentPage = page;
         for (int i = 0; i < pages.Length; i++)
         {
             pages[i].Visibility = i == page ? Visibility.Visible : Visibility.Collapsed;
@@ -222,7 +245,7 @@ internal sealed partial class SettingsWindow : Window
         }
         title.Text = Sections[page].Title;
         subtitle.Text = Sections[page].Summary;
-        pageScroll.ScrollToTop();
+        pageScroll.ScrollToVerticalOffset(pageOffsets.GetValueOrDefault(page));
     }
     private StackPanel Card(int page, string name) { var panel = new StackPanel(); panel.Children.Add(new TextBlock { Text = name, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) }); pages[page].Children.Add(Ui.Card(panel)); return panel; }
     private void Text(StackPanel panel, string label, string value, Action<string> set, string name = "", bool look = false)
