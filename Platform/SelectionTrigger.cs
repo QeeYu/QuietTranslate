@@ -12,12 +12,12 @@ namespace QuietTranslate;
 
 internal sealed class SelectionTrigger : IDisposable
 {
-    private readonly Native.HookProc mouseProc, keyboardProc;
+    private readonly Native.HookProc keyboardProc;
     private readonly Action<IntPtr, Native.Rect, string?, bool> translate;
     private readonly Func<Settings> options;
     private readonly Func<bool> compatibility;
-    private IntPtr hook, keyHook, dragWindow, lastWindow;
-    private InputHooks? inputHooks;
+    private IntPtr dragWindow, lastWindow;
+    private IDisposable? inputHooks;
     private Native.Point down, lastUp;
     private Native.Rect originalWindow;
     private long lastUpTime;
@@ -32,18 +32,25 @@ internal sealed class SelectionTrigger : IDisposable
     internal SelectionTrigger(Action<IntPtr, Native.Rect, string?> translate, Func<Settings> options, Func<bool> compatibility)
         : this((window, anchor, text, _) => translate(window, anchor, text), options, compatibility) { }
     internal SelectionTrigger(Action<IntPtr, Native.Rect, string?, bool> translate, Func<Settings> options, Func<bool> compatibility)
-    { this.translate = translate; this.options = options; this.compatibility = compatibility; mouseProc = Mouse; keyboardProc = Keyboard; }
+    { this.translate = translate; this.options = options; this.compatibility = compatibility; keyboardProc = Keyboard; }
     internal bool Enabled
     {
-        get => hook != IntPtr.Zero;
+        get => inputHooks != null;
         set
         {
             if (value == Enabled) return;
-            hookGeneration++;
-            if (!value) { hook = keyHook = IntPtr.Zero; inputHooks?.Dispose(); inputHooks = null; Hide(); return; }
-            inputHooks = new InputHooks(mouseProc, keyboardProc);
-            hook = inputHooks.Mouse; keyHook = inputHooks.Keyboard;
+            Interlocked.Increment(ref hookGeneration);
+            if (!value) { inputHooks?.Dispose(); inputHooks = null; Hide(); return; }
+            inputHooks = InputHooks.Listen(ProcessMouse, keyboardProc);
         }
+    }
+    private void DispatchKey(Action action, DispatcherPriority priority = DispatcherPriority.Input)
+    {
+        int generation = Volatile.Read(ref hookGeneration);
+        dispatcher.BeginInvoke(priority, new Action(() =>
+        {
+            if (Enabled && generation == hookGeneration) action();
+        }));
     }
     private IntPtr Keyboard(int code, IntPtr message, IntPtr data)
     {
@@ -53,27 +60,11 @@ internal sealed class SelectionTrigger : IDisposable
             bool clipboard = (Native.Down(0x11) && key is 0x43 or 0x58 or 0x56 or 0x2D) ||
                 (Native.Down(0x10) && key is 0x2D or 0x2E);
             bool select = (Native.Down(0x10) && key is >= 0x21 and <= 0x28) || (Native.Down(0x11) && key == 0x41);
-            if (clipboard) Application.Current.Dispatcher.BeginInvoke(new Action(Hide), DispatcherPriority.Send);
-            else if (select) { var window = Native.GetForegroundWindow(); var point = Native.Cursor(); Application.Current.Dispatcher.BeginInvoke(new Action(() => Queue(window, point, true))); }
-            else if (key == 0x1B || (!Native.Down(0x11) && !Native.Down(0x12) && key is >= 0x20 and <= 0x5A)) Application.Current.Dispatcher.BeginInvoke(new Action(Hide));
+            if (clipboard) DispatchKey(Hide, DispatcherPriority.Send);
+            else if (select) { var window = Native.GetForegroundWindow(); var point = Native.Cursor(); DispatchKey(() => Queue(window, point, true)); }
+            else if (key == 0x1B || (!Native.Down(0x11) && !Native.Down(0x12) && key is >= 0x20 and <= 0x5A)) DispatchKey(Hide);
         }
-        return Native.CallNextHookEx(keyHook, code, message, data);
-    }
-    private IntPtr Mouse(int code, IntPtr message, IntPtr data)
-    {
-        int kind = message.ToInt32();
-        if (code >= 0 && kind is 0x201 or 0x204 or 0x207 or 0x20B or 0x20A or 0x20E or 0x202)
-        {
-            // Return to Windows before closing WPF windows or processing the selection gesture.
-            // Copy hook data now: the native pointer expires when this callback returns.
-            var point = Marshal.PtrToStructure<Native.Point>(data);
-            bool leftDown = Native.Down(1); long time = Environment.TickCount64; int generation = hookGeneration;
-            dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-            {
-                if (Enabled && generation == hookGeneration) ProcessMouse(kind, point, leftDown, time);
-            }));
-        }
-        return Native.CallNextHookEx(hook, code, message, data);
+        return Native.CallNextHookEx(IntPtr.Zero, code, message, data);
     }
     private void ProcessMouse(int kind, Native.Point point, bool leftDown, long time)
     {
@@ -136,6 +127,7 @@ internal sealed class SelectionTrigger : IDisposable
             var browserStart = dragStart.HasValue && SelectionReader.IsBrowser(window) ? dragStart : null;
             SelectionReader.Selection? selected = null;
             // Latest gesture retries while a cancelled probe/old button monitor is releasing UIA.
+            int completedWithoutSelection = 0;
             for (int attempt = 0; attempt < (clipboardOnClick ? 1 : 8); attempt++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -143,6 +135,7 @@ internal sealed class SelectionTrigger : IDisposable
                 selected = await SelectionReader.TryDirectAsync(window, ct, point, onlyCheckPassword: clipboardOnClick, browserDragStart: browserStart);
                 State = $"probe {attempt}: {SelectionReader.ProbeState}, selected={selected != null}";
                 if (selected != null || SelectionReader.ProtectedWindow == window) break;
+                if (!SelectionReader.IsProbeRunning(process) && ++completedWithoutSelection == 3) break;
                 if (!clipboardOnClick && attempt < 7) await Task.Delay(85, ct);
             }
             ct.ThrowIfCancellationRequested();

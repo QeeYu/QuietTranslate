@@ -22,13 +22,15 @@ internal sealed partial class SettingsWindow : Window
     private readonly CancellationTokenSource lifetime = new();
     private static readonly (string Title, string Summary)[] Sections =
     {
-        ("使用与快捷键", "设置登录启动、划词按钮和全局快捷键。"),
+        ("划词与快捷键", "选择划词的触发方式，集中修改快捷键。"),
         ("气泡与按钮", "先预览，再调整字号、颜色和背景透明度。"),
         ("翻译服务", "选择普通翻译或 AI 模型，并测试连接。"),
         ("截图识别", "选择图片文字识别服务和语言。"),
         ("应用规则", "按应用设置划词行为和默认源语言。"),
         ("输入翻译", "设置自动翻译的等待时间、默认语言和置顶。"),
+        ("常规", "管理开机启动和界面主题。"),
     };
+    private static int GeneralPage => Sections.Length - 1;
     private readonly StackPanel[] pages = Sections.Select(_ => new StackPanel()).ToArray();
     private readonly Button[] nav = new Button[Sections.Length];
     private readonly ScrollViewer pageScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -94,16 +96,22 @@ internal sealed partial class SettingsWindow : Window
         brand.Children.Add(brandRow);
         var version = typeof(App).Assembly.GetName().Version?.ToString(3);
         brand.Children.Add(Ui.Hint(Edition.Label + "  " + version)); DockPanel.SetDock(brand, Dock.Top); sidebar.Children.Add(brand);
-        var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-4, 16, 0, 4) }; brand.Children.Add(themeRow);
-        foreach (var pair in new[] { (ThemeMode.System, "系统"), (ThemeMode.Light, "浅色"), (ThemeMode.Dark, "深色") })
-        {
-            var mode = pair.Item1; var button = new Button { Content = pair.Item2, Name = "Theme" + mode, FontSize = 11, Padding = new Thickness(8, 6, 8, 6), BorderThickness = new Thickness(0), Margin = new Thickness(0, 0, 2, 0), ToolTip = "界面主题 · 预览后保存并应用" };
-            themeButtons.Add(button); themeRow.Children.Add(button);
-            button.Click += (_, _) => { draft.Theme = mode; night = Ui.ResolveTheme(mode); Ui.RefreshTheme(this, night); preview?.SetTheme(night); UpdatePreview(); UpdateThemeButtons(); notice.Text = "正在预览主题，点击保存并应用后全局生效。"; };
-        }
-        UpdateThemeButtons();
         var navigation = new StackPanel(); sidebar.Children.Add(new ScrollViewer { Content = navigation, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
-        for (int i = 0; i < pages.Length; i++) { int page = i; nav[i] = new Button { Content = Sections[i].Title, HorizontalContentAlignment = HorizontalAlignment.Left, BorderThickness = new Thickness(0), Padding = new Thickness(10, 9, 10, 9), Margin = new Thickness(0, 0, 0, 6), Name = i == 0 ? "SelectionTab" : i == 1 ? "AppearanceTab" : i == 2 ? "ServiceTab" : "Page" + i }; nav[i].Click += (_, _) => ShowPage(page); navigation.Children.Add(nav[i]); }
+        var order = new[] { GeneralPage, 2, 3, 0, 5, 1, 4 }.Concat(Enumerable.Range(6, GeneralPage - 6));
+        foreach (int page in order)
+        {
+            nav[page] = new Button
+            {
+                Content = Sections[page].Title,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(10, 9, 10, 9),
+                Margin = new Thickness(0, 0, 0, 6),
+                Name = page == GeneralPage ? "GeneralTab" : page == 0 ? "SelectionTab" : page == 1 ? "AppearanceTab" : page == 2 ? "ServiceTab" : "Page" + page
+            };
+            nav[page].Click += (_, _) => ShowPage(page);
+            navigation.Children.Add(nav[page]);
+        }
         var right = new DockPanel(); Grid.SetColumn(right, 1); root.Children.Add(right);
         var heading = new StackPanel { Margin = new Thickness(26, 22, 26, 14) }; title.FontSize = 24; title.FontWeight = FontWeights.SemiBold; heading.Children.Add(title); heading.Children.Add(subtitle); DockPanel.SetDock(heading, Dock.Top); right.Children.Add(heading);
         var footer = new StackPanel { Margin = new Thickness(26, 12, 26, 16) }; notice.MinHeight = 18; footer.Children.Add(notice); var apply = new Button { Content = "保存并应用", Name = "SaveSettings", MinWidth = 150, HorizontalAlignment = HorizontalAlignment.Right, Background = new SolidColorBrush(Ui.Color("#247A85")), Foreground = Brushes.White, Margin = new Thickness(0, 10, 0, 0) }; footer.Children.Add(apply); DockPanel.SetDock(footer, Dock.Bottom); right.Children.Add(footer);
@@ -112,7 +120,7 @@ internal sealed partial class SettingsWindow : Window
 
         if (saveStartup != null)
         {
-            var startup = Card(0, "登录启动");
+            var startup = Card(GeneralPage, "开机启动");
             var launch = new CheckBox { Name = "LaunchAtSignIn", Content = "登录 Windows 后自动启动", IsChecked = launchAtSignIn == true };
             var startupStatus = Ui.Hint("登录后在托盘运行。移动程序后，可在新位置重新应用。");
             startupStatus.Margin = new Thickness(0, 8, 0, 0);
@@ -126,11 +134,19 @@ internal sealed partial class SettingsWindow : Window
             startup.Children.Add(applyStartup);
             startup.Children.Add(startupStatus);
         }
+        var themeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 0) }; Card(GeneralPage, "界面主题").Children.Add(themeRow);
+        foreach (var pair in new[] { (ThemeMode.System, "系统"), (ThemeMode.Light, "浅色"), (ThemeMode.Dark, "深色") })
+        {
+            var mode = pair.Item1; var button = new Button { Content = pair.Item2, Name = "Theme" + mode, FontSize = 13, Padding = new Thickness(14, 7, 14, 7), BorderThickness = new Thickness(0), Margin = new Thickness(0, 0, 8, 0), ToolTip = "界面主题 · 预览后保存并应用" };
+            themeButtons.Add(button); themeRow.Children.Add(button);
+            button.Click += (_, _) => { draft.Theme = mode; night = Ui.ResolveTheme(mode); Ui.RefreshTheme(this, night); preview?.SetTheme(night); UpdatePreview(); UpdateThemeButtons(); notice.Text = "正在预览主题，点击保存并应用后全局生效。"; };
+        }
+        UpdateThemeButtons();
         var selection = Card(0, "划词按钮");
         selection.Children.Add(Ui.Hint("选中文字后，鼠标附近出现「译」。点击按钮或按划词快捷键开始翻译。"));
         Toggle(selection, "划词后显示浮动翻译按钮", draft.SelectionButtonEnabled, v => draft.SelectionButtonEnabled = v, "SelectionButtonEnabled");
-        var keys = Card(0, "全局快捷键"); Shortcut(keys, "选中文字 → 翻译", draft.SelectionHotkey, v => draft.SelectionHotkey = v, "SelectionShortcut"); Shortcut(keys, "截图 → OCR 翻译", draft.ScreenshotHotkey, v => draft.ScreenshotHotkey = v, "ScreenshotShortcut"); Shortcut(keys, "总暂停 / 恢复", draft.PauseHotkey, v => draft.PauseHotkey = v, "PauseShortcut"); Shortcut(keys, "输入翻译栏：打开 / 关闭", draft.ManualHotkey, v => draft.ManualHotkey = v, "ManualShortcut"); shortcutNotice.Name = "ShortcutNotice"; keys.Children.Add(shortcutNotice);
-        Toggle(keys, "总暂停时也禁用输入翻译栏呼出键", draft.PauseManual, v => draft.PauseManual = v);
+        var keys = Card(0, "全局快捷键"); Shortcut(keys, "选中文字 → 翻译", draft.SelectionHotkey, v => draft.SelectionHotkey = v, "SelectionShortcut"); Shortcut(keys, "截图 → OCR 翻译", draft.ScreenshotHotkey, v => draft.ScreenshotHotkey = v, "ScreenshotShortcut"); Shortcut(keys, "总暂停 / 恢复", draft.PauseHotkey, v => draft.PauseHotkey = v, "PauseShortcut"); Shortcut(keys, "输入翻译栏：打开 / 关闭", draft.ManualHotkey, v => draft.ManualHotkey = v, "ManualShortcut"); shortcutNotice.Name = "ShortcutNotice";
+        keys.Children.Add(shortcutNotice);
         var shortcutPreset = new Button { Name = "LowConflictShortcuts", Content = "换用低冲突组合", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 8) };
         keys.Children.Add(shortcutPreset);
         keys.Children.Add(Ui.Hint("按上方顺序填入 Ctrl+Alt+Shift 与功能键组合。已占用时会尝试备用键，实际按键显示在各项下方。"));
@@ -141,20 +157,15 @@ internal sealed partial class SettingsWindow : Window
                 if (!string.IsNullOrWhiteSpace(shortcutBoxes[i].Text)) { var key = Hotkeys.Preset(i + 1); shortcutBoxes[i].Text = Hotkey.Format(key.Modifiers, key.Key); }
             ValidateHotkeys(); notice.Text = "已填入低冲突组合；点击保存并应用后生效，停用项保持停用。";
         };
-        var compatibility = Card(0, "取词与消失行为"); Number(compatibility, "复制等待上限（300–2500 毫秒）", draft.CopyWaitMs, 300, 2500, v => draft.CopyWaitMs = v); Number(compatibility, "兼容模式按钮兜底时间（3–60 秒）", draft.CompatibilityTimeout, 3, 60, v => draft.CompatibilityTimeout = v);
-        compatibility.Children.Add(Ui.Hint("离开选区、点击外部或按 Esc 可收起按钮。无法读取选中文字的应用，可在「应用规则」中试用兼容选区。"));
-
         var showcase = Card(1, "外观预览"); preview = new BubbleView(draft.BubbleOpacity, draft.BubbleFontSize, draft.BubbleTextColor, night, () => { }, () => { }) { Name = "BubblePreview" }; preview.Text = "今晚八点见，资料已发到频道里。\n需要帮助的话，随时告诉我。";
         var previewRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 12) }; previewRow.Children.Add(preview); buttonPreview.Margin = new Thickness(12, 0, 0, 0); buttonPreview.VerticalAlignment = VerticalAlignment.Center; previewRow.Children.Add(buttonPreview); showcase.Children.Add(previewRow);
         var examples = new WrapPanel();
         foreach (var pair in new[] { ("单词", "你好"), ("短句", "今晚八点见，资料已发到频道里。"), ("段落", "今晚八点见，资料已发到频道里。需要帮助的话，随时告诉我。\n这段示例用来查看较长译文的换行与留白，文字只在本机预览，不发送给翻译服务。") })
         { var p = pair; var example = new Button { Content = p.Item1, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 8, 8) }; example.Click += (_, _) => { preview.Text = p.Item2; UpdatePreview(); }; examples.Children.Add(example); }
         showcase.Children.Add(examples);
-        var bubble = Card(1, "配色与阅读");
+        var bubble = Card(1, "译文气泡配色");
         Toggle(bubble, "智能配色 · 按底色协调文字和图标，改善低对比配色", draft.BubbleSmartColors, v => draft.BubbleSmartColors = v, "BubbleSmartColors", look: true);
         Slider(bubble, "背景透明度", (1 - draft.BubbleOpacity) * 100, 0, 100, v => draft.BubbleOpacity = 1 - v / 100, "BubbleTransparency", true);
-        Slider(bubble, "译文字号", draft.BubbleFontSize, 12, 22, v => draft.BubbleFontSize = v, "BubbleFontSize", true);
-        Slider(bubble, "滚轮速度（% · 较小更细腻）", draft.WheelScrollSpeed * 100, 25, 150, v => draft.WheelScrollSpeed = v / 100, "WheelScrollSpeed", true);
         var foregroundHex = Color(bubble, "文字颜色 · 留空自动匹配底色", draft.BubbleTextColor, v => draft.BubbleTextColor = v, "BubbleColorHex");
         var backgroundHex = Color(bubble, "背景颜色 · 留空跟随明暗主题", draft.BubbleBackgroundColor, v => draft.BubbleBackgroundColor = v, "BubbleBackgroundHex");
         var borderHex = Color(bubble, "边框颜色 · 留空自动协调", draft.BubbleBorderColor, v => draft.BubbleBorderColor = v, "BubbleBorderHex");
@@ -165,27 +176,38 @@ internal sealed partial class SettingsWindow : Window
         Toggle(bubble, "显示边框", draft.BubbleBorderVisible, v => draft.BubbleBorderVisible = v, look: true);
         Toggle(bubble, "边框透明度跟随背景", draft.BubbleBorderOpacity < 0, v => { if (v) draft.BubbleBorderOpacity = -1; else if (draft.BubbleBorderOpacity < 0) draft.BubbleBorderOpacity = draft.BubbleOpacity; }, look: true);
         Slider(bubble, "独立边框透明度（取消跟随后生效）", draft.BubbleBorderOpacity < 0 ? (1 - draft.BubbleOpacity) * 100 : (1 - draft.BubbleBorderOpacity) * 100, 0, 100, v => { if (draft.BubbleBorderOpacity >= 0) draft.BubbleBorderOpacity = 1 - v / 100; }, "BorderTransparency", true);
+        var reading = Card(1, "阅读与滚动");
+        Slider(reading, "译文字号", draft.BubbleFontSize, 12, 22, v => draft.BubbleFontSize = v, "BubbleFontSize", true);
+        Slider(reading, "滚轮速度（% · 较小更细腻）", draft.WheelScrollSpeed * 100, 25, 150, v => draft.WheelScrollSpeed = v / 100, "WheelScrollSpeed", true);
         var buttonLook = Card(1, "划词按钮 · 独立定制"); Text(buttonLook, "按钮文字（1–2 个字符）", draft.ButtonLabel, v => { if (v.Length is < 1 or > 2) throw new ArgumentException("按钮文字需为 1–2 个字符。"); draft.ButtonLabel = v; }, "ButtonLabel", true);
         Color(buttonLook, "按钮底色", draft.ButtonBackground, v => draft.ButtonBackground = v.Length == 0 ? "#247A85" : v, "ButtonBackgroundHex"); Color(buttonLook, "按钮文字颜色", draft.ButtonForeground, v => draft.ButtonForeground = v.Length == 0 ? "#FFFFFF" : v, "ButtonForegroundHex"); Color(buttonLook, "按钮边框颜色", draft.ButtonBorderColor, v => draft.ButtonBorderColor = v.Length == 0 ? "#247A85" : v, "ButtonBorderColorHex");
         Slider(buttonLook, "按钮透明度", (1 - draft.ButtonOpacity) * 100, 0, 95, v => draft.ButtonOpacity = 1 - v / 100, "ButtonTransparency", true); Slider(buttonLook, "按钮大小", draft.ButtonSize, 28, 56, v => draft.ButtonSize = v, "ButtonSize", true); Slider(buttonLook, "圆角", draft.ButtonRadius, 0, 28, v => draft.ButtonRadius = v, "ButtonRadius", true);
         Toggle(buttonLook, "显示按钮边框", draft.ButtonBorderVisible, v => draft.ButtonBorderVisible = v, look: true); Toggle(buttonLook, "轻微阴影", draft.ButtonShadow, v => draft.ButtonShadow = v, look: true);
-        Choice(buttonLook, "按钮位置", new[] { "选区右侧", "选区右上", "鼠标附近" }, draft.ButtonPosition, v => draft.ButtonPosition = v); Number(buttonLook, "水平间距（0–80）", draft.ButtonOffsetX, 0, 80, v => draft.ButtonOffsetX = v); Number(buttonLook, "垂直偏移（-80–80）", draft.ButtonOffsetY, -80, 80, v => draft.ButtonOffsetY = v);
+        var placement = Card(1, "划词按钮位置");
+        Choice(placement, "按钮位置", new[] { "选区右侧", "选区右上", "鼠标附近" }, draft.ButtonPosition, v => draft.ButtonPosition = v); Number(placement, "水平间距（0–80）", draft.ButtonOffsetX, 0, 80, v => draft.ButtonOffsetX = v); Number(placement, "垂直偏移（-80–80）", draft.ButtonOffsetY, -80, 80, v => draft.ButtonOffsetY = v);
 
-        service = new ServiceEditor(draft, false, pendingKeys); Card(2, "翻译服务配置").Children.Add(service);
-        var test = new Button { Content = "测试当前翻译服务", HorizontalAlignment = HorizontalAlignment.Left, Name = "TestTranslation" }; pages[2].Children.Add(test);
+        service = new ServiceEditor(draft, false, pendingKeys);
+        var translationServiceCard = Card(2, "翻译服务配置"); translationServiceCard.Children.Add(service);
+        var test = new Button { Content = "测试当前翻译服务", HorizontalAlignment = HorizontalAlignment.Left, Name = "TestTranslation" }; translationServiceCard.Children.Add(test);
         test.Click += async (_, _) => { test.IsEnabled = false; try { service.Validate(); notice.Text = "正在发送一条测试翻译…"; using var api = new TranslationService(); await api.TranslateAsync(service.Provider, service.Config, service.Secret(), "Hello, world!", _ => { }, lifetime.Token); notice.Text = "翻译成功。保存并应用即可使用。"; } catch (OperationCanceledException) { } catch (Exception ex) { notice.Text = ex.Message; } finally { test.IsEnabled = true; } };
         var ocrIntro = Card(3, "识别语言"); ocrIntro.Children.Add(Ui.Hint("Windows 本地 OCR 在电脑上识别图片。选择云端 OCR 时，框选图像会发送给所选服务，识别出的文字再交给翻译服务。"));
         LanguageChoice(ocrIntro, "识别语言提示", draft.OcrLanguage, true, v => draft.OcrLanguage = v);
-        ocr = new ServiceEditor(draft, true, pendingKeys); Card(3, "OCR 服务").Children.Add(ocr);
-        var ocrTest = new Button { Content = "用示例图测试 OCR", HorizontalAlignment = HorizontalAlignment.Left }; pages[3].Children.Add(ocrTest);
+        ocr = new ServiceEditor(draft, true, pendingKeys);
+        var ocrServiceCard = Card(3, "OCR 服务"); ocrServiceCard.Children.Add(ocr);
+        var ocrTest = new Button { Content = "用示例图测试 OCR", HorizontalAlignment = HorizontalAlignment.Left }; ocrServiceCard.Children.Add(ocrTest);
         ocrTest.Click += async (_, _) => { ocrTest.IsEnabled = false; try { ocr.Validate(); notice.Text = "正在识别本程序生成的 Hello World 示例图…"; using var image = new System.Drawing.Bitmap(480, 90); using (var g = System.Drawing.Graphics.FromImage(image)) using (var font = new System.Drawing.Font("Arial", 24)) { g.Clear(System.Drawing.Color.White); g.DrawString("Hello World", font, System.Drawing.Brushes.Black, 8, 12); } using var api = new OcrService(); var result = await api.RecognizeAsync(ocr.OcrProvider, ocr.Config, ocr.OcrProvider == OcrProvider.Windows ? "" : ocr.Secret(), image, lifetime.Token); notice.Text = "识别成功：" + result; } catch (OperationCanceledException) { } catch (Exception ex) { notice.Text = ex.Message; } finally { ocrTest.IsEnabled = true; } };
 
         BuildRules();
+        var compatibility = new StackPanel();
+        Card(4, "取词兼容").Children.Add(new Expander { Header = "高级取词设置", Content = compatibility });
+        Number(compatibility, "复制等待上限（300–2500 毫秒）", draft.CopyWaitMs, 300, 2500, v => draft.CopyWaitMs = v);
+        Number(compatibility, "兼容选区按钮显示时间（3–60 秒）", draft.CompatibilityTimeout, 3, 60, v => draft.CompatibilityTimeout = v);
         var manual = Card(5, "停止输入后自动翻译"); Number(manual, "停顿时间（300–2000 毫秒）", draft.AutoTranslateDelay, 300, 2000, v => draft.AutoTranslateDelay = v);
         LanguageChoice(manual, "默认源语言", draft.ManualSource, true, v => draft.ManualSource = v); LanguageChoice(manual, "默认目标语言", draft.ManualTarget, false, v => draft.ManualTarget = v); Toggle(manual, "输入翻译栏始终置顶", draft.ManualTopmost, v => draft.ManualTopmost = v);
+        Toggle(manual, "总暂停时也关闭输入翻译快捷键", draft.PauseManual, v => draft.PauseManual = v);
         manual.Children.Add(Ui.Hint("输入法确认文字后才开始计时。Ctrl+Enter 立即翻译，Enter 换行。再次按输入栏快捷键或按 Esc 关闭并清空内容。"));
         var word = Card(5, "孤立单词与语种歧义"); word.Children.Add(Ui.Hint("遇到多义词可指定源语言，或补充完整句子。使用 AI 单词模式时，最多显示三个常见释义。"));
-        UpdatePreview(); ShowPage(0);
+        UpdatePreview(); ShowPage(GeneralPage);
         apply.Click += (_, _) =>
         {
             try
@@ -219,9 +241,9 @@ internal sealed partial class SettingsWindow : Window
         var modes = new ComboBox { ItemsSource = new[] { "正常使用", "仅快捷键", "自动暂停", "兼容选区（可能误弹按钮）" }, SelectedIndex = 0, Margin = new Thickness(0, 12, 0, 12) }; panel.Children.Add(modes);
         var langs = new ComboBox { ItemsSource = ApiSupport.Languages.Select(ApiSupport.LanguageName).ToArray(), SelectedIndex = 0 }; panel.Children.Add(Ui.Hint("此应用的源语言（默认自动；纯汉字日文可指定日语）")); panel.Children.Add(langs);
         var list = new ListBox { MinHeight = 100, MaxHeight = 220, Margin = new Thickness(0, 12, 0, 12) }; Ui.Bind(list, Control.BackgroundProperty, "Input"); Ui.Bind(list, Control.ForegroundProperty, "Text"); panel.Children.Add(list);
-        void Refresh() { list.ItemsSource = draft.AppRules.Select(r => r.ProcessName + " · " + modes.Items[r.Mode.GetHashCode()] + " · " + ApiSupport.LanguageName(r.SourceLanguage)).ToArray(); }
-        list.SelectionChanged += (_, _) => { int i = list.SelectedIndex; if (i >= 0 && i < draft.AppRules.Count) { var r = draft.AppRules[i]; process.Text = r.ProcessName; modes.SelectedIndex = (int)r.Mode; langs.SelectedIndex = Array.IndexOf(ApiSupport.Languages, r.SourceLanguage); } };
-        var actions = new WrapPanel(); var add = new Button { Content = "加入 / 更新规则", Margin = new Thickness(0, 0, 8, 0) }; add.Click += (_, _) => { string name = System.IO.Path.GetFileNameWithoutExtension(process.Text.Trim()); if (name.Length == 0) { notice.Text = "请先选择应用。"; return; } draft.AppRules.RemoveAll(r => r.ProcessName.Equals(name, StringComparison.OrdinalIgnoreCase)); draft.AppRules.Add(new() { ProcessName = name, Mode = (AppMode)modes.SelectedIndex, SourceLanguage = ApiSupport.Languages[Math.Max(0, langs.SelectedIndex)] }); Refresh(); notice.Text = "规则已加入草稿，保存并应用后生效。"; }; actions.Children.Add(add);
+        void Refresh() { list.ItemsSource = draft.AppRules.Select(r => r.ProcessName + " · " + modes.Items[Enum.IsDefined(r.Mode) ? (int)r.Mode : 0] + " · " + ApiSupport.LanguageName(r.SourceLanguage)).ToArray(); }
+        list.SelectionChanged += (_, _) => { int i = list.SelectedIndex; if (i >= 0 && i < draft.AppRules.Count) { var r = draft.AppRules[i]; process.Text = r.ProcessName; modes.SelectedIndex = Enum.IsDefined(r.Mode) ? (int)r.Mode : 0; langs.SelectedIndex = Array.IndexOf(ApiSupport.Languages, r.SourceLanguage); } };
+        var actions = new WrapPanel(); var add = new Button { Content = "加入 / 更新规则", Margin = new Thickness(0, 0, 8, 0) }; add.Click += (_, _) => { string name = App.NormalizeProcessName(process.Text); if (name.Length == 0) { notice.Text = "请先选择应用。"; return; } draft.AppRules.RemoveAll(r => r.ProcessName.Equals(name, StringComparison.OrdinalIgnoreCase)); draft.AppRules.Add(new() { ProcessName = name, Mode = (AppMode)modes.SelectedIndex, SourceLanguage = ApiSupport.Languages[Math.Max(0, langs.SelectedIndex)] }); Refresh(); notice.Text = "规则已加入草稿，保存并应用后生效。"; }; actions.Children.Add(add);
         var remove = new Button { Content = "删除选中规则" }; remove.Click += (_, _) => { int i = list.SelectedIndex; if (i >= 0 && i < draft.AppRules.Count) draft.AppRules.RemoveAt(i); Refresh(); }; actions.Children.Add(remove); panel.Children.Add(actions); Refresh();
     }
     private void UpdateThemeButtons()

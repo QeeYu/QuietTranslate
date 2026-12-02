@@ -14,6 +14,10 @@ internal static class SelectionReader
     [DllImport("ole32.dll")] internal static extern int OleSetClipboard(System.Runtime.InteropServices.ComTypes.IDataObject? data);
     [DllImport("ole32.dll")] internal static extern int OleFlushClipboard();
     private static readonly HashSet<uint> probing = new();
+    internal static bool IsProbeRunning(uint process)
+    {
+        lock (probing) return probing.Contains(process);
+    }
     internal static IntPtr ProtectedWindow { get; private set; }
     internal static string ProbeState { get; private set; } = "idle";
     internal sealed record Selection(string Text, Native.Rect? Bounds, bool UsedClipboard, bool BrowserTextOnly = false);

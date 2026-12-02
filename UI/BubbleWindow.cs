@@ -1,6 +1,6 @@
 using System;
-using System.Runtime.InteropServices;
 using System.Windows;
+using System.Threading;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Input;
@@ -14,8 +14,9 @@ internal sealed class BubbleWindow : Window
     private readonly BubbleView view;
     private readonly DispatcherTimer focusTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly DispatcherTimer renderTimer = new() { Interval = TimeSpan.FromMilliseconds(35) };
-    private readonly Native.HookProc mouseProc;
-    private IntPtr mouseHook;
+    private IDisposable? mouseSubscription;
+    private sealed record WheelRegion(Native.Rect Bounds);
+    private WheelRegion? wheelRegion;
     private readonly IntPtr sourceWindow;
     private readonly Native.Rect anchor;
     private readonly Native.Point pointer;
@@ -35,9 +36,6 @@ internal sealed class BubbleWindow : Window
     private bool dragging, positionedByUser;
     private bool placementReady, growUp, growLeft;
     private bool positionQueued;
-    private bool wheelQueued;
-    private int pendingWheel;
-    private Native.Rect wheelBounds;
     private Native.Point placementEdge;
     private Native.Point dragStart, dragOrigin, pinnedPosition;
     internal bool PositionedByUser => positionedByUser;
@@ -67,7 +65,7 @@ internal sealed class BubbleWindow : Window
         };
         view.DragHandle.MouseMove += (_, _) => { if (dragging) MoveDrag(Native.Cursor()); };
         view.DragHandle.MouseLeftButtonUp += (_, e) => { EndDrag(); e.Handled = true; };
-        view.DragHandle.LostMouseCapture += (_, _) => dragging = false;
+        view.DragHandle.LostMouseCapture += (_, _) => { if (dragging) { dragging = false; ScheduleResize(); } };
         // The bubble owns outside-click dismissal; a second WPF capture would close the
         // menu on the same mouse release that opens it in a NOACTIVATE window.
         view.ActionsMenu.StaysOpen = true;
@@ -84,22 +82,30 @@ internal sealed class BubbleWindow : Window
             Native.RegisterHotKey(handle, 91, 0x4000, 0x1B);
         };
         ContentRendered += (_, _) => { FlushRender(); ResizeToText(true); QueuePosition(); }; SizeChanged += (_, _) => { if (IsVisible) QueuePosition(); };
-        view.MouseLeave += (_, _) => resizePending = true;
-        view.ActionsMenu.Closed += (_, _) => resizePending = true;
+        view.MouseLeave += (_, _) => ScheduleResize();
+        view.Viewport.MouseEnter += (_, _) => UpdateWheelRedirect();
+        view.Viewport.MouseLeave += (_, _) => StopWheelRedirect();
+        view.Viewport.ScrollChanged += (_, e) =>
+        {
+            if (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0) UpdateWheelRedirect();
+        };
+        view.ActionsMenu.Closed += (_, _) => ScheduleResize();
         view.ActionsMenu.Opened += (_, _) =>
         {
+            StopWheelRedirect();
             if (PresentationSource.FromVisual(view.ActionsMenu) is HwndSource popup)
             {
                 Native.SetWindowLongPtr(popup.Handle, -20, new IntPtr(Native.GetWindowLongPtr(popup.Handle, -20).ToInt64() | 0x08000080));
                 popup.RemoveHook(NoActivate); popup.AddHook(NoActivate);
             }
         };
-        mouseProc = OnMouse;
         Loaded += (_, _) =>
         {
             QueuePosition();
-            mouseHook = Native.SetWindowsHookEx(14, mouseProc, Native.GetModuleHandle(null), 0);
-            focusTimer.Start(); renderTimer.Start();
+            try { mouseSubscription = InputHooks.Listen(OnMouse); }
+            catch (InvalidOperationException) { /* Keep the focus and input-state fallback. */ }
+            focusTimer.Start();
+            if (dirty || resizePending) renderTimer.Start();
         };
         focusTimer.Tick += (_, _) =>
         {
@@ -107,17 +113,23 @@ internal sealed class BubbleWindow : Window
             bool ownMenu = view.IsMenuOpen && process == Environment.ProcessId;
             if (Native.Down(0x1B) || (sourceWindow != IntPtr.Zero && foreground != sourceWindow && !ownMenu)) { DismissReason = Native.Down(0x1B) ? "escape" : "focus changed"; Close(); }
             // Fallback if hook installation is denied; no idle polling exists when the bubble is closed.
-            else if (mouseHook == IntPtr.Zero && (Native.Down(1) || Native.Down(2) || Native.Down(4)))
+            else if (mouseSubscription == null && (Native.Down(1) || Native.Down(2) || Native.Down(4)))
             { var p = Native.Cursor(); if (!Contains(p)) Close(); }
         };
-        renderTimer.Tick += (_, _) => { FlushRender(); if (resizePending && Environment.TickCount64 - lastResize >= 120) ResizeToText(); };
+        renderTimer.Tick += (_, _) =>
+        {
+            FlushRender();
+            if (resizePending && Environment.TickCount64 - lastResize >= 120) ResizeToText();
+            if (!dirty && (!resizePending || dragging || view.IsMenuOpen)) renderTimer.Stop();
+        };
         Closed += (_, _) =>
         {
             SaveSize(); closed = true;
             EndDrag();
             focusTimer.Stop(); renderTimer.Stop();
             Native.UnregisterHotKey(new WindowInteropHelper(this).Handle, 91);
-            if (mouseHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; }
+            StopWheelRedirect();
+            mouseSubscription?.Dispose(); mouseSubscription = null;
             pending = ""; view.Clear(); ToolTip = null; Content = null;
             var handler = Dismissed; Dismissed = null; handler?.Invoke();
         };
@@ -129,47 +141,60 @@ internal sealed class BubbleWindow : Window
         Native.GetWindowRect(new WindowInteropHelper(this).Handle, out var r);
         return (point.X >= r.Left && point.X < r.Right && point.Y >= r.Top && point.Y < r.Bottom) || view.ContainsMenu(point);
     }
-    private IntPtr OnMouse(int code, IntPtr message, IntPtr data)
+    private void OnMouse(int kind, Native.Point point, bool _, long __)
     {
-        if (code >= 0 && message.ToInt32() == 0x20A && !view.IsMenuOpen && view.Viewport.ScrollableHeight > 0)
+        if (!closed && kind is 0x201 or 0x204 or 0x207 or 0x20B && !Contains(point))
         {
-            var point = Marshal.PtrToStructure<Native.Point>(data);
-            if (point.X >= wheelBounds.Left && point.X < wheelBounds.Right && point.Y >= wheelBounds.Top && point.Y < wheelBounds.Bottom)
-            {
-                pendingWheel += (short)(Marshal.ReadInt32(data, 8) >> 16);
-                if (!wheelQueued)
-                {
-                    wheelQueued = true;
-                    Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => { wheelQueued = false; int delta = pendingWheel; pendingWheel = 0; if (!closed) SmoothScroll.Wheel(view.Viewport, delta); }));
-                }
-                return new IntPtr(1);
-            }
+            DismissReason = "outside click";
+            Close();
         }
-        if (code >= 0 && dragging)
-        {
-            if (message.ToInt32() == 0x200) MoveDrag(Marshal.PtrToStructure<Native.Point>(data));
-            if (message.ToInt32() == 0x202) Dispatcher.BeginInvoke(new Action(EndDrag));
-        }
-        if (code >= 0 && message.ToInt32() is 0x201 or 0x204 or 0x207 or 0x20B)
-        {
-            var point = Marshal.PtrToStructure<Native.Point>(data);
-            if (!Contains(point)) { DismissReason = "outside click"; Dispatcher.BeginInvoke(new Action(Close)); }
-        }
-        return Native.CallNextHookEx(mouseHook, code, message, data);
     }
-    private void EndDrag() { dragging = false; if (view.DragHandle.IsMouseCaptured) view.DragHandle.ReleaseMouseCapture(); resizePending = true; }
+    private void ScheduleResize()
+    {
+        if (closed) return;
+        resizePending = true;
+        if (IsLoaded && !renderTimer.IsEnabled) renderTimer.Start();
+    }
+    private void UpdateWheelRedirect()
+    {
+        var viewport = view.Viewport;
+        if (closed || mouseSubscription == null || !viewport.IsMouseOver || view.IsMenuOpen ||
+            viewport.ScrollableHeight <= 0 || SystemParameters.WheelScrollLines == 0 || !InputHooks.NeedsWheelRedirect())
+        { StopWheelRedirect(); return; }
+
+        var origin = viewport.PointToScreen(new Point());
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var bounds = new Native.Rect { Left = (int)origin.X, Top = (int)origin.Y,
+            Right = (int)Math.Ceiling(origin.X + viewport.ActualWidth * dpi.DpiScaleX),
+            Bottom = (int)Math.Ceiling(origin.Y + viewport.ActualHeight * dpi.DpiScaleY) };
+        if (Interlocked.Exchange(ref wheelRegion, new(bounds)) != null) return;
+        InputHooks.RedirectWheel((point, delta) =>
+        {
+            if (Volatile.Read(ref wheelRegion) is not { } region) return false;
+            var area = region.Bounds;
+            if (point.X < area.Left || point.X >= area.Right || point.Y < area.Top || point.Y >= area.Bottom) return false;
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => { if (!closed && !view.IsMenuOpen) SmoothScroll.Wheel(view.Viewport, delta); }));
+            return true;
+        });
+    }
+    private void StopWheelRedirect()
+    {
+        if (Interlocked.Exchange(ref wheelRegion, null) != null) InputHooks.RedirectWheel(null);
+    }
+    private void EndDrag() { dragging = false; if (view.DragHandle.IsMouseCaptured) view.DragHandle.ReleaseMouseCapture(); ScheduleResize(); }
     private void MoveDrag(Native.Point point)
     {
         int dx = point.X - dragStart.X, dy = point.Y - dragStart.Y;
         if (!positionedByUser && Math.Abs(dx) < 3 && Math.Abs(dy) < 3) return;
         var handle = new WindowInteropHelper(this).Handle; Native.GetWindowRect(handle, out var r); var work = Native.WorkArea(point);
         pinnedPosition = new(Math.Clamp(dragOrigin.X + dx, work.Left + 8, Math.Max(work.Left + 8, work.Right - (r.Right - r.Left) - 8)), Math.Clamp(dragOrigin.Y + dy, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - (r.Bottom - r.Top) - 8)));
-        positionedByUser = true; if (pinnedPosition.X != r.Left || pinnedPosition.Y != r.Top) { Native.SetWindowPos(handle, new IntPtr(-1), pinnedPosition.X, pinnedPosition.Y, 0, 0, 0x0011); UpdateWheelBounds(); }
+        positionedByUser = true; if (pinnedPosition.X != r.Left || pinnedPosition.Y != r.Top) { Native.SetWindowPos(handle, new IntPtr(-1), pinnedPosition.X, pinnedPosition.Y, 0, 0, 0x0011); }
     }
     public void SetText(string value, string label, bool completed = false)
     {
         if (closed) return;
         pending = value; dirty = true; finalSize = completed;
+        if (IsLoaded && !renderTimer.IsEnabled) renderTimer.Start();
     }
     private void FlushRender()
     {
@@ -221,18 +246,10 @@ internal sealed class BubbleWindow : Window
         var p = new Native.Point(Math.Clamp(desired.X, work.Left + 8, Math.Max(work.Left + 8, work.Right - width - 8)), Math.Clamp(desired.Y, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - height - 8)));
         if (positionedByUser) pinnedPosition = p;
         Native.SetWindowPos(handle, new IntPtr(-1), p.X, p.Y, 0, 0, 0x0011); // NOSIZE | NOACTIVATE
-        UpdateWheelBounds(); Opacity = 1;
+        Opacity = 1;
+        UpdateWheelRedirect();
     }
     private void SaveSize() { if (rememberedSize && preferences != null) try { WindowMemory.Save(this, preferences, "Translation"); } catch { } }
-    private void UpdateWheelBounds()
-    {
-        var viewport = view.Viewport; var dpi = VisualTreeHelper.GetDpi(this);
-        if (viewport.IsLoaded)
-        {
-            var origin = viewport.PointToScreen(new Point());
-            wheelBounds = new Native.Rect { Left = (int)origin.X, Top = (int)origin.Y, Right = (int)Math.Ceiling(origin.X + viewport.ActualWidth * dpi.DpiScaleX), Bottom = (int)Math.Ceiling(origin.Y + viewport.ActualHeight * dpi.DpiScaleY) };
-        }
-    }
     internal static Native.Point Place(Native.Rect a, Native.Rect work, int width, int height)
     {
         int x = a.Right + 12;

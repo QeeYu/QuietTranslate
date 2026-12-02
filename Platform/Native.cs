@@ -132,6 +132,8 @@ internal sealed class Hotkeys : IDisposable
 
     internal static string[] Choices(Settings s) => new[] { s.SelectionHotkey, s.ScreenshotHotkey, s.PauseHotkey, s.ManualHotkey };
     internal static Hotkey Preset(int id) => new(7, (uint)(0x6F + id));
+    internal static System.Collections.Generic.IEnumerable<Hotkey> FallbackKeys() =>
+        Enumerable.Range(1, 11).Select(Preset).Concat("1234567890".Select(key => new Hotkey(7, key)));
     internal string? Effective(int id) => registered.TryGetValue(sharedReply && id == 9 ? 6 : id, out var key) ? Hotkey.Format(key.Modifiers, key.Key) : null;
     internal string Status(int id)
     {
@@ -167,7 +169,7 @@ internal sealed class Hotkeys : IDisposable
             if (!Register(p.Key, p.Value)) conflicts.Add(p.Key);
         foreach (int id in conflicts.OrderBy(id => id == 3 ? 0 : id))
         {
-            var candidates = Enumerable.Range(1, 11).Select(n => Preset(n));
+            var candidates = FallbackKeys();
             if (lastAssigned.TryGetValue(id, out var previous)) candidates = new[] { previous }.Concat(candidates);
             foreach (var key in candidates.Distinct())
                 if (!requested.Values.Contains(key) && Register(id, key)) break;

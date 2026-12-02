@@ -4,7 +4,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Runtime.InteropServices;
 
 namespace QuietTranslate;
 
@@ -13,8 +12,7 @@ internal sealed class TrayMenu : IDisposable
     internal ContextMenu Menu { get; } = new() { Placement = PlacementMode.MousePoint, MinWidth = 274, StaysOpen = false };
     private readonly MenuItem manual, pause;
 
-    private readonly Native.HookProc mouseProc;
-    private IntPtr mouseHook;
+    private IDisposable? mouseSubscription;
     private readonly TextBlock state = new() { FontSize = 11, Margin = new Thickness(0, 3, 0, 0) };
 
 
@@ -33,12 +31,12 @@ internal sealed class TrayMenu : IDisposable
         pause = Add("暂停翻译", "\uE769", togglePause);
         Add("设置", "\uE713", settings);
         Menu.Items.Add(new Separator()); Add("退出轻译", "\uE8BB", exit);
-        mouseProc = OnMouse;
         Menu.Opened += (_, _) =>
         {
             var work = Native.WorkArea(Native.Cursor()); FitToHeight((work.Bottom - work.Top) / VisualTreeHelper.GetDpi(Menu).DpiScaleY - 16);
             if (PresentationSource.FromVisual(Menu) is HwndSource source) Native.SetForegroundWindow(source.Handle);
-            if (mouseHook == IntPtr.Zero) mouseHook = Native.SetWindowsHookEx(14, mouseProc, Native.GetModuleHandle(null), 0);
+            try { mouseSubscription ??= InputHooks.Listen(OnMouse); }
+            catch (InvalidOperationException) { /* WPF still handles ordinary menu capture. */ }
         };
         Menu.Closed += (_, _) => RemoveHook();
     }
@@ -77,15 +75,12 @@ internal sealed class TrayMenu : IDisposable
         if (keys.HasConflicts) state.Text += " · 快捷键调整见设置";
     }
     internal void Show() { Menu.IsOpen = false; Menu.IsOpen = true; }
-    private IntPtr OnMouse(int code, IntPtr message, IntPtr data)
+    private void OnMouse(int kind, Native.Point point, bool _, long __)
     {
-        if (code >= 0 && message.ToInt32() is 0x201 or 0x204 or 0x207 or 0x20B && PresentationSource.FromVisual(Menu) is HwndSource source)
-        {
-            Native.GetWindowRect(source.Handle, out var bounds); var p = Marshal.PtrToStructure<Native.Point>(data);
-            if (p.X < bounds.Left || p.X >= bounds.Right || p.Y < bounds.Top || p.Y >= bounds.Bottom) Menu.Dispatcher.BeginInvoke(new Action(() => Menu.IsOpen = false));
-        }
-        return Native.CallNextHookEx(mouseHook, code, message, data);
+        if (kind is not (0x201 or 0x204 or 0x207 or 0x20B) || PresentationSource.FromVisual(Menu) is not HwndSource source) return;
+        Native.GetWindowRect(source.Handle, out var bounds);
+        if (point.X < bounds.Left || point.X >= bounds.Right || point.Y < bounds.Top || point.Y >= bounds.Bottom) Menu.IsOpen = false;
     }
-    private void RemoveHook() { if (mouseHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; } }
+    private void RemoveHook() { mouseSubscription?.Dispose(); mouseSubscription = null; }
     public void Dispose() { Menu.IsOpen = false; RemoveHook(); }
 }

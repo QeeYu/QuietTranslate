@@ -85,7 +85,17 @@ public sealed partial class App : Application
         }
         return false;
     }
-    internal static AppRule? FindRule(Settings s, string process) => s.AppRules.LastOrDefault(r => r.ProcessName.Equals(Path.GetFileNameWithoutExtension(process), StringComparison.OrdinalIgnoreCase));
+    internal static string NormalizeProcessName(string name)
+    {
+        string executable = Path.GetFileName(name.Trim());
+        return executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? executable[..^4] : executable;
+    }
+
+    internal static AppRule? FindRule(Settings s, string process)
+    {
+        string name = NormalizeProcessName(process);
+        return s.AppRules.LastOrDefault(rule => NormalizeProcessName(rule.ProcessName).Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
     private void RefreshState(bool force = false)
     {
         if (exiting || recording || hotkeys == null) return;
