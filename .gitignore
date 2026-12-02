@@ -1,0 +1,14 @@
+bin/
+obj/
+dist/
+.vs/
+.env
+.env.*
+*.user
+*.log
+*.key
+*.pem
+*.pfx
+settings*.json
+credentials*.json
+secrets*.json
