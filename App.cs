@@ -67,8 +67,7 @@ public sealed partial class App : Application
         selectionTrigger = new SelectionTrigger((source, anchor, text, copySelection) => _ = ExecuteAsync(false, source, anchor, text, forceClipboard: copySelection), () => settings, () => mode == AppMode.Compatibility);
 
         trayMenu = new TrayMenu(() => OpenManual(), OpenImage, TogglePause, OpenSettings, () => Shutdown());
-        tray = new Forms.NotifyIcon { Icon = AppIcons.Active, Text = "轻译 · 已启用", Visible = true }; tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(OpenSettings));
-        tray.MouseUp += (_, e) => { if (e.Button == Forms.MouseButtons.Right) Dispatcher.BeginInvoke(new Action(() => trayMenu.Show())); };
+        tray = trayMenu.CreateIcon(OpenSettings);
         policyTimer.Tick += (_, _) => RefreshState(); policyTimer.Start();
         try { RefreshState(true); } catch (Exception ex) { if (!atSignIn) MessageBox.Show(ex.Message, "轻译"); }
         if (!atSignIn) OpenSettings();
@@ -100,11 +99,23 @@ public sealed partial class App : Application
     private void RefreshState(bool force = false)
     {
         if (exiting || recording || hotkeys == null) return;
-        var foreground = Native.GetForegroundWindow(); if (!force && foreground == observedWindow) return;
-        observedWindow = foreground; Native.GetWindowThreadProcessId(foreground, out uint id);
-        AppRule? rule = null;
-        try { using var process = Process.GetProcessById((int)id); rule = FindRule(settings, process.ProcessName); } catch { }
-        mode = rule?.Mode ?? AppMode.Normal; sourceLanguage = rule?.SourceLanguage ?? "auto";
+        // The tray owns a temporary foreground window while its menu is open.
+        if (trayMenu?.Menu.Visible == true)
+        {
+            if (!force) return;
+        }
+        else
+        {
+            var foreground = Native.GetForegroundWindow();
+            if (!force && foreground == observedWindow) return;
+            observedWindow = foreground;
+            Native.GetWindowThreadProcessId(foreground, out uint id);
+            AppRule? rule = null;
+            try { using var process = Process.GetProcessById((int)id); rule = FindRule(settings, process.ProcessName); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            mode = rule?.Mode ?? AppMode.Normal;
+            sourceLanguage = rule?.SourceLanguage ?? "auto";
+        }
         bool nextBlocked = paused || mode == AppMode.Paused;
 
         bool manualBlocked = nextBlocked && (settings.PauseManual || mode == AppMode.Paused);
@@ -133,7 +144,7 @@ public sealed partial class App : Application
         manual?.SetPaused(blocked && (settings.PauseManual || mode == AppMode.Paused));
 
         if (tray != null) { tray.Text = paused ? "轻译 · 已手动暂停" : mode == AppMode.Paused ? "轻译 · 当前应用自动暂停" : "轻译 · 已启用"; tray.Icon = blocked ? AppIcons.Paused : AppIcons.Active; }
-        trayMenu?.Refresh(settings, paused, blocked);
+        trayMenu?.Refresh(paused, blocked, manualBlocked);
         settingsWindow?.ReportHotkeys(hotkeys);
 
         trayMenu?.RefreshHotkeys(hotkeys);
@@ -271,6 +282,8 @@ public sealed partial class App : Application
         exiting = true; policyTimer.Stop(); selectionTrigger?.Dispose(); operation?.Cancel(); bubble?.Close(); manual?.Close(); settingsWindow?.Close(); hotkeys?.Dispose(); ocr.Dispose();
 
         translator.Dispose();
-        trayMenu?.Dispose(); if (tray != null) { tray.Visible = false; tray.Dispose(); } instance?.Dispose();
+        if (tray != null) { tray.Visible = false; tray.ContextMenuStrip = null; tray.Dispose(); }
+        trayMenu?.Dispose();
+        instance?.Dispose();
     }
 }

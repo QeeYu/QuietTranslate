@@ -1,86 +1,116 @@
 using System;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Interop;
-using System.Windows.Media;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Windows.Threading;
 
 namespace QuietTranslate;
 
 internal sealed class TrayMenu : IDisposable
 {
-    internal ContextMenu Menu { get; } = new() { Placement = PlacementMode.MousePoint, MinWidth = 274, StaysOpen = false };
-    private readonly MenuItem manual, pause;
-
-    private IDisposable? mouseSubscription;
-    private readonly TextBlock state = new() { FontSize = 11, Margin = new Thickness(0, 3, 0, 0) };
+    internal ContextMenuStrip Menu { get; } = new() { ShowImageMargin = false, ShowCheckMargin = false };
+    private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    private readonly ToolStripLabel status = new() { Padding = new Padding(4, 2, 4, 2) };
+    private readonly ToolStripMenuItem manual, image, pause;
+    private bool? darkTheme;
+    private bool blocked, paused, conflicts, disposed;
 
 
     internal TrayMenu(Action input, Action image, Action togglePause, Action settings, Action exit)
     {
-        Ui.Apply(Menu);
-        var brand = new StackPanel { Margin = new Thickness(2, 4, 8, 6) };
-        brand.Children.Add(new TextBlock { Text = "轻译", FontSize = 15, FontWeight = FontWeights.SemiBold }); Ui.Bind(state, TextBlock.ForegroundProperty, "Muted"); brand.Children.Add(state);
-        Menu.Items.Add(new MenuItem { Header = brand, IsEnabled = false, Icon = new Image { Source = AppIcons.Image, Width = 24, Height = 24 }, Opacity = 1 });
-        Menu.Items.Add(new Separator());
-        manual = Add("输入翻译", "\uE8D2", input);
+        Menu.Items.Add(status);
+        Menu.Items.Add(new ToolStripSeparator());
+        manual = Add("输入翻译", input);
+        this.image = Add("识别图片…", image);
+        Menu.Items.Add(new ToolStripSeparator());
+        pause = Add("暂停翻译", togglePause);
+        Add("设置", settings);
+        Menu.Items.Add(new ToolStripSeparator());
+        Add("退出轻译", exit);
 
-        Add("识别图片…", "\uEB9F", image);
+        Menu.Opening += (_, _) => ApplyTheme();
+        ApplyTheme();
+        UpdateStatus();
+    }
 
-        Menu.Items.Add(new Separator());
-        pause = Add("暂停翻译", "\uE769", togglePause);
-        Add("设置", "\uE713", settings);
-        Menu.Items.Add(new Separator()); Add("退出轻译", "\uE8BB", exit);
-        Menu.Opened += (_, _) =>
+    internal NotifyIcon CreateIcon(Action openSettings, bool visible = true)
+    {
+        System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
+        var icon = new NotifyIcon
         {
-            var work = Native.WorkArea(Native.Cursor()); FitToHeight((work.Bottom - work.Top) / VisualTreeHelper.GetDpi(Menu).DpiScaleY - 16);
-            if (PresentationSource.FromVisual(Menu) is HwndSource source) Native.SetForegroundWindow(source.Handle);
-            try { mouseSubscription ??= InputHooks.Listen(OnMouse); }
-            catch (InvalidOperationException) { /* WPF still handles ordinary menu capture. */ }
+            Icon = AppIcons.Active,
+            Text = "轻译 · 已启用",
+            ContextMenuStrip = Menu,
+            Visible = visible
         };
-        Menu.Closed += (_, _) => RemoveHook();
-    }
-    internal void FitToHeight(double height)
-    {
-        Menu.ApplyTemplate();
-        if (Menu.Template.FindName("MenuScroll", Menu) is not ScrollViewer scroll) return;
-        scroll.MaxHeight = Math.Max(100, height - 12);
-        for (int padding = 6; padding >= 2; padding--)
+        icon.MouseDoubleClick += (_, e) =>
         {
-            foreach (var entry in Menu.Items) if (entry is MenuItem item) item.Padding = new Thickness(9, padding, 9, padding);
-            Menu.UpdateLayout();
-            if (scroll.ScrollableHeight < .5) break;
-        }
+            if (e.Button == MouseButtons.Left) Queue(openSettings);
+        };
+        return icon;
     }
-    private MenuItem Add(string text, string glyph, Action action)
-    {
-        var item = new MenuItem { Header = text, Icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center } };
-        item.Click += (_, _) => { Menu.IsOpen = false; action(); }; Menu.Items.Add(item); return item;
-    }
-    internal void Refresh(Settings settings, bool paused, bool blocked)
-    {
-        Ui.Apply(Menu);
 
-        state.Text = paused ? "翻译已暂停" : blocked ? "此应用已暂停翻译" : "翻译已启用";
-        pause.Header = paused ? "恢复翻译" : "暂停翻译"; ((TextBlock)pause.Icon).Text = paused ? "\uE768" : "\uE769";
-        pause.InputGestureText = settings.PauseHotkey; manual.InputGestureText = settings.ManualHotkey;
-
+    private ToolStripMenuItem Add(string title, Action action)
+    {
+        var item = new ToolStripMenuItem(title);
+        item.Click += (_, _) => Queue(action);
+        Menu.Items.Add(item);
+        return item;
     }
+
+    private void Queue(Action action) => dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+    {
+        if (!disposed) action();
+    }));
+
+    internal void Refresh(bool paused, bool blocked, bool manualBlocked)
+    {
+        this.paused = paused;
+        this.blocked = blocked;
+        pause.Text = paused ? "恢复翻译" : "暂停翻译";
+        manual.Enabled = !manualBlocked;
+        image.Enabled = !blocked;
+        UpdateStatus();
+    }
+
+
     internal void RefreshHotkeys(Hotkeys? keys)
     {
-        if (keys == null) return;
-        pause.InputGestureText = keys.Effective(3) ?? "未注册";
-        manual.InputGestureText = keys.Effective(4) ?? "";
+        pause.ShortcutKeyDisplayString = keys?.Effective(3) ?? "";
+        manual.ShortcutKeyDisplayString = keys?.Effective(4) ?? "";
+        conflicts = keys?.HasConflicts == true;
+        UpdateStatus();
+    }
 
-        if (keys.HasConflicts) state.Text += " · 快捷键调整见设置";
-    }
-    internal void Show() { Menu.IsOpen = false; Menu.IsOpen = true; }
-    private void OnMouse(int kind, Native.Point point, bool _, long __)
+    private void UpdateStatus()
     {
-        if (kind is not (0x201 or 0x204 or 0x207 or 0x20B) || PresentationSource.FromVisual(Menu) is not HwndSource source) return;
-        Native.GetWindowRect(source.Handle, out var bounds);
-        if (point.X < bounds.Left || point.X >= bounds.Right || point.Y < bounds.Top || point.Y >= bounds.Bottom) Menu.IsOpen = false;
+        string caption = paused ? "翻译已暂停" : blocked ? "当前应用已暂停翻译" : "翻译已启用";
+        status.Text = "轻译 · " + caption + (conflicts ? " · 快捷键见设置" : "");
     }
-    private void RemoveHook() { mouseSubscription?.Dispose(); mouseSubscription = null; }
-    public void Dispose() { Menu.IsOpen = false; RemoveHook(); }
+
+    private void ApplyTheme()
+    {
+        bool dark = Ui.IsDark && !SystemInformation.HighContrast;
+        if (darkTheme == dark) return;
+        darkTheme = dark;
+        Menu.Renderer = dark ? new ToolStripProfessionalRenderer(new DarkMenuColors()) : new ToolStripSystemRenderer();
+        Menu.BackColor = dark ? Color.FromArgb(28, 30, 41) : SystemColors.Menu;
+        Menu.ForeColor = dark ? Color.FromArgb(234, 236, 245) : SystemColors.MenuText;
+        foreach (ToolStripItem item in Menu.Items) item.ForeColor = Menu.ForeColor;
+    }
+
+    private sealed class DarkMenuColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => Color.FromArgb(28, 30, 41);
+        public override Color MenuItemSelected => Color.FromArgb(52, 57, 76);
+        public override Color MenuItemBorder => MenuItemSelected;
+        public override Color MenuBorder => Color.FromArgb(52, 55, 71);
+        public override Color SeparatorDark => MenuBorder;
+        public override Color SeparatorLight => MenuBorder;
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Menu.Dispose();
+    }
 }
